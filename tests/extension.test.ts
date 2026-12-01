@@ -378,4 +378,56 @@ describe('Comparison Engine: ±7,000 km Tolerance & Conditional Language', () =>
       expect(hasForbiddenAbsoluteTerms(c.conditionalNote)).toBe(false);
     }
   });
+
+  it('automatically extracts description mileage claims, parses multi-row MIT tables, and hashes shared cache keys', async () => {
+    const {
+      extractDescriptionMileageClaims,
+      parsePastedInspectionText,
+    } = await import('../src/extractors/descriptionMileageExtractor');
+    const { hashPlateKey16 } = await import('../src/providers/inspectionsCache');
+
+    const claims = extractDescriptionMileageClaims(
+      'Auto in ottime condizioni, motore nuovo 45.000 km, telaio 195.000 km, ultima revisione a 192.400 km.'
+    );
+    expect(claims.length).toBeGreaterThanOrEqual(2);
+    expect(claims[0].kind).toBe('chassis_total');
+    expect(claims[0].km).toBe(195000);
+
+    const mitRows = parsePastedInspectionText(
+      '15/09/2024\tREGOLARE\t62.100\tGB000RX\n12/09/2022\tREGOLARE\t94.500\tGB000RX'
+    );
+    expect(mitRows).toEqual([
+      { date: '2022-09-12', result: 'REGOLARE', km: 94500 },
+      { date: '2024-09-15', result: 'REGOLARE', km: 62100 },
+    ]);
+
+    // Non-monotonic inspection history (94,500 -> 62,100) must flag ORANGE even if ad says 65,000 km
+    const nonMonoReport = buildVerificationReport(
+      makeBaseListing({ mileageKm: 65000 }),
+      sampleIds,
+      makeExternal({
+        latestRecordedMileageKm: 62100,
+        mileageHistory: mitRows.map((r) => ({ date: r.date, km: r.km, source: 'MIT' })),
+      })
+    );
+    const kmCard = nonMonoReport.comparisons.find((c) => c.key === 'mileage')!;
+    expect(kmCard.status).toBe('attention');
+    expect(hasForbiddenAbsoluteTerms(kmCard.conditionalNote)).toBe(false);
+    expect(kmCard.conditionalNote).toMatch(/\b(would|could|might|may)\b/i);
+
+    // 0 inspections recorded check (2019 car vs 2025 car)
+    const missingInspReport = buildVerificationReport(
+      makeBaseListing({ registrationYear: 2019 }),
+      sampleIds,
+      makeExternal({ latestRecordedMileageKm: null, noInspectionsRecordedSince2018: true })
+    );
+    const missingCard = missingInspReport.comparisons.find((c) => c.key === 'mileage')!;
+    expect(missingCard.status).toBe('attention');
+    expect(hasForbiddenAbsoluteTerms(missingCard.conditionalNote)).toBe(false);
+
+    const h1 = await hashPlateKey16('IT', 'GB000RX');
+    const h2 = await hashPlateKey16('IT', 'gb 000-rx');
+    expect(h1).toBe(h2);
+    expect(h1).toMatch(/^[0-9a-f]{16}$/);
+  });
 });

@@ -4,6 +4,7 @@ import path from 'node:path';
 const TELEMETRY_DIR = path.resolve(process.cwd(), 'telemetry');
 const EVENTS_FILE = path.join(TELEMETRY_DIR, 'events.jsonl');
 const SUMMARY_FILE = path.join(TELEMETRY_DIR, 'summary.json');
+const INSPECTIONS_CACHE_FILE = path.join(TELEMETRY_DIR, 'inspections-cache.json');
 const README_FILE = path.join(TELEMETRY_DIR, 'README.md');
 
 const ALLOWED_TYPES = new Set(['listing_analyzed', 'ocr_plate_found', 'export_pdf', 'export_csv']);
@@ -17,6 +18,19 @@ function parseIncomingEvents() {
   const parsed = JSON.parse(raw);
   if (!Array.isArray(parsed)) return [];
   return parsed.slice(0, 50);
+}
+
+function parseIncomingInspections() {
+  const raw =
+    process.env.DISPATCH_INSPECTIONS && process.env.DISPATCH_INSPECTIONS !== 'null'
+      ? process.env.DISPATCH_INSPECTIONS
+      : '[]';
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 30) : [];
+  } catch {
+    return [];
+  }
 }
 
 function sanitizeEvent(e) {
@@ -66,6 +80,40 @@ if (incoming.length > 0) {
   const lines = incoming.map((ev) => JSON.stringify(ev)).join('\n') + '\n';
   fs.appendFileSync(EVENTS_FILE, lines, 'utf8');
 }
+
+// Merge strictly hashed 16-hex inspection km records (zero raw plates!)
+let cacheJson = { updatedAt: new Date().toISOString(), records: {} };
+if (fs.existsSync(INSPECTIONS_CACHE_FILE)) {
+  try {
+    const existing = JSON.parse(fs.readFileSync(INSPECTIONS_CACHE_FILE, 'utf8'));
+    if (existing && typeof existing.records === 'object') cacheJson = existing;
+  } catch {
+    // Reset corrupted cache
+  }
+}
+for (const item of parseIncomingInspections()) {
+  if (!item || typeof item.hash16 !== 'string' || !/^[0-9a-f]{16}$/i.test(item.hash16)) continue;
+  const key = item.hash16.toLowerCase();
+  const cleanEntries = Array.isArray(item.entries)
+    ? item.entries
+        .map((r) => ({
+          date: String(r.date || '').slice(0, 10),
+          result: String(r.result || 'RECORDED').replace(/[^A-Z0-9_-]/gi, '').slice(0, 16),
+          km: Math.max(0, Math.min(2000000, Math.round(Number(r.km) || 0))),
+        }))
+        .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.date) && r.km > 0)
+        .slice(0, 15)
+    : [];
+  cacheJson.records[key] = {
+    hash16: key,
+    country: String(item.country || 'EU').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3),
+    updatedAt: new Date().toISOString().slice(0, 10),
+    noInspectionsFound: Boolean(item.noInspectionsFound),
+    entries: cleanEntries,
+  };
+}
+cacheJson.updatedAt = new Date().toISOString();
+fs.writeFileSync(INSPECTIONS_CACHE_FILE, JSON.stringify(cacheJson, null, 2) + '\n', 'utf8');
 
 const allLines = fs
   .readFileSync(EVENTS_FILE, 'utf8')

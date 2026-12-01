@@ -1,3 +1,8 @@
+import {
+  extractDescriptionMileageClaims,
+  parsePastedInspectionText,
+} from '../extractors/descriptionMileageExtractor';
+import { lookupCachedInspections, saveCapturedInspections } from './inspectionsCache';
 import { analyzePlateChronology } from './plateChronology';
 import { queryOpenVehicleSpecsCatalog } from './openSpecsCatalog';
 import { queryNorwayVegvesenApi, queryUkGovernmentApis } from './optionalGovApis';
@@ -17,10 +22,28 @@ export async function gatherFreeExternalData(
   listing: ExtractedListing,
   identifiers: DetectedIdentifier,
   settings: ExtensionSettings,
-  manualPortalMileageKm?: number | null
+  manualPortalMileageKm?: number | null,
+  manualInspectionsText?: string | null
 ): Promise<ExternalVehicleData> {
   const effectiveCountry = identifiers.plateCountry ?? listing.country;
   const auditTrail: SourceAuditEntry[] = [];
+
+  const parsedManualRows = manualInspectionsText
+    ? parsePastedInspectionText(manualInspectionsText)
+    : manualPortalMileageKm
+    ? [{ date: new Date().toISOString().slice(0, 10), result: 'RECORDED', km: manualPortalMileageKm }]
+    : [];
+
+  if (parsedManualRows.length > 0 && identifiers.plate) {
+    try {
+      await saveCapturedInspections(effectiveCountry, identifiers.plate, parsedManualRows, false);
+    } catch {
+      // Ignore storage write outside Chrome extension context
+    }
+  }
+
+  const latestManualRow =
+    parsedManualRows.length > 0 ? parsedManualRows[parsedManualRows.length - 1] : null;
 
   const result: ExternalVehicleData = {
     make: null,
@@ -45,22 +68,76 @@ export async function gatherFreeExternalData(
     weightKg: null,
     catalogPriceEur: null,
     ownersCount: null,
-    latestRecordedMileageKm: manualPortalMileageKm ?? null,
-    latestMileageSource: manualPortalMileageKm ? 'User-entered Official Portal Reading' : null,
-    mileageHistory: manualPortalMileageKm
-      ? [{ date: new Date().toISOString().slice(0, 10), km: manualPortalMileageKm, source: 'Official Portal Check' }]
-      : [],
+    latestRecordedMileageKm: latestManualRow ? latestManualRow.km : null,
+    latestMileageSource: latestManualRow ? 'Official Inspection Reading (User / Pasted)' : null,
+    mileageHistory: parsedManualRows.map((r) => ({
+      date: r.date,
+      km: r.km,
+      source: 'Official Inspection Check',
+    })),
+    noInspectionsRecordedSince2018: false,
     insured: null,
     openRecallFlag: null,
     taxiUse: null,
     exported: null,
     nextInspectionExpiry: null,
-    inspections: [],
+    inspections: parsedManualRows.map((r) => ({
+      date: r.date,
+      result: r.result,
+      mileageKm: r.km,
+      source: 'Official Inspection Check',
+    })),
     recalls: [],
     portals: [],
     webSearchUrls: [],
     auditTrail,
   };
+
+  // 0. Zero-Click Local & Shared GitHub Community Inspection Cache (SHA-256 hashed)
+  if (!latestManualRow && identifiers.plate) {
+    const cached = await lookupCachedInspections(
+      effectiveCountry,
+      identifiers.plate,
+      settings.githubTelemetryRepo
+    );
+    if (cached) {
+      const srcLabel =
+        cached.origin === 'local_cache'
+          ? 'Synced Official Inspection Portal'
+          : 'Scarner Shared Open Inspection Cache (GitHub)';
+      if (cached.record.entries.length > 0) {
+        const sorted = [...cached.record.entries].sort((a, b) => a.date.localeCompare(b.date));
+        const last = sorted[sorted.length - 1];
+        result.latestRecordedMileageKm = last.km;
+        result.latestMileageSource = `${srcLabel} (${last.date})`;
+        result.mileageHistory = sorted.map((e) => ({
+          date: e.date,
+          km: e.km,
+          source: srcLabel,
+        }));
+        result.inspections.push(
+          ...sorted.map((e) => ({
+            date: e.date,
+            result: e.result,
+            mileageKm: e.km,
+            source: srcLabel,
+          }))
+        );
+      } else if (cached.record.noInspectionsFound) {
+        result.noInspectionsRecordedSince2018 = true;
+      }
+
+      auditTrail.push({
+        id: 'shared-inspections-cache',
+        name: srcLabel,
+        method: 'API-OPEN',
+        status: 'matched',
+        detail: cached.record.noInspectionsFound
+          ? 'Official portal confirmed 0 inspections since June 2018.'
+          : `Loaded ${cached.record.entries.length} official inspection odometer record(s).`,
+      });
+    }
+  }
 
   // 1. Local Plate Chronology Decoder
   if (identifiers.plate) {
@@ -193,6 +270,29 @@ export async function gatherFreeExternalData(
     result.cylinders = result.cylinders ?? openSpecs.cylinders;
     result.co2GramsPerKm = result.co2GramsPerKm ?? openSpecs.co2GramsPerKm;
     result.weightKg = result.weightKg ?? openSpecs.weightKg;
+  }
+
+  // 5b. Automatic Description Mileage Claim Cross-Check (catches "Engine 45,000 km / Chassis 190,000 km" or "Last inspection at X km" in 0 clicks)
+  if (result.latestRecordedMileageKm === null && listing.description) {
+    const descClaims = extractDescriptionMileageClaims(listing.description);
+    if (descClaims.length > 0) {
+      const topClaim = descClaims[0];
+      const kindLabel =
+        topClaim.kind === 'chassis_total'
+          ? 'Description Chassis Mileage'
+          : topClaim.kind === 'inspection'
+          ? 'Description Inspection Note'
+          : 'Description Service Note';
+      result.latestRecordedMileageKm = topClaim.km;
+      result.latestMileageSource = `${kindLabel} ("${topClaim.matchedPhrase}")`;
+      auditTrail.push({
+        id: 'description-mileage-nlp',
+        name: 'Seller Description Mileage Extractor',
+        method: 'DECODER-LOCAL',
+        status: 'matched',
+        detail: `Extracted ${topClaim.km.toLocaleString('en-US')} km from "${topClaim.matchedPhrase}".`,
+      });
+    }
   }
 
   // 6. Always Query Free Safety Recalls (resolves multi-word trims like MINI John Cooper Works -> COOPER S)

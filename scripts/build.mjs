@@ -137,6 +137,7 @@ async function runBuild() {
   // 5. Bundle Content Script, Offscreen OCR Worker, Popup, and Options (IIFE)
   const iifeEntries = [
     ['src/content/contentScript.ts', 'contentScript.js'],
+    ['src/content/portalBridge.ts', 'portalBridge.js'],
     ['src/offscreen/offscreen.ts', 'offscreen.js'],
     ['src/popup/popup.ts', 'popup.js'],
     ['src/options/options.ts', 'options.js'],

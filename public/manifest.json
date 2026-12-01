@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Scarner — Free Vehicle Check for AutoScout24",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Automatic plate OCR, free European registry checks, conditional green/orange verification (±7,000 km), and PDF/CSV export on AutoScout24.",
   "icons": {
     "16": "icons/icon16.png",
@@ -65,6 +65,14 @@
         "*://*.autoscout24.ch/*"
       ],
       "js": ["contentScript.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.ilportaledellautomobilista.it/interrogazionistoricorevisioni/*",
+        "https://www.check-mot.service.gov.uk/*"
+      ],
+      "js": ["portalBridge.js"],
       "run_at": "document_idle"
     }
   ],

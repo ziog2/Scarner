@@ -5,6 +5,11 @@ import {
 import { downloadCsvReport } from '../export/csvExporter';
 import { downloadPdfReport } from '../export/pdfExporter';
 import {
+  ACTIVE_PORTAL_TARGET_KEY,
+  ActivePortalTarget,
+  LOCAL_INSPECTIONS_CACHE_KEY,
+} from '../providers/inspectionsCache';
+import {
   ExtractedListing,
   FieldComparison,
   FreePortalCheck,
@@ -161,11 +166,22 @@ function renderComparisonCard(c: FieldComparison, r: VerificationReport): string
 
   let extraBody = '';
 
-  // Inline 1-click Official Km Portal + Quick ±7,000 km Verifier directly inside the Mileage card
+  // Inline Auto-Sync Official Km Popup + Inspection History + Smart Km/Table Input
   if (c.key === 'mileage') {
+    const effCountry = r.identifiers.plateCountry ?? r.listing.country;
+    const plate = r.identifiers.plate;
+    const supportsAutoSync = Boolean(plate && (effCountry === 'IT' || effCountry === 'GB'));
     const kmPortal = findPrimaryMileagePortal(r.external.portals);
-    const idToCopy = r.identifiers.plate ?? r.identifiers.vin ?? '';
-    const portalBtn = kmPortal
+    const idToCopy = plate ?? r.identifiers.vin ?? '';
+
+    const autoSyncBtn = supportsAutoSync
+      ? `<button id="sc-autosync-km-btn" class="sc-small-btn primary" style="width:100%;display:flex;align-items:center;justify-content:center;gap:6px;padding:6px 10px;" type="button">
+           <span>⚡ Auto-Sync Official ${effCountry === 'IT' ? 'MIT' : 'MOT'} Km (${escapeHtml(
+             plate!
+           )})</span>
+           <span>↗</span>
+         </button>`
+      : kmPortal
       ? `<a class="sc-quick-pill sc-copy-on-open" data-copy="${escapeHtml(
           idToCopy
         )}" href="${escapeHtml(kmPortal.url)}" target="_blank" rel="noopener noreferrer">
@@ -176,14 +192,32 @@ function renderComparisonCard(c: FieldComparison, r: VerificationReport): string
          </a>`
       : '';
 
+    const historyRows = r.external.inspections.filter((ins) => ins.mileageKm && ins.mileageKm > 0);
+    const historyHtml =
+      historyRows.length > 0
+        ? `<div style="font-size:10.5px;color:#334155;background:rgba(255,255,255,0.7);border-radius:5px;padding:4px 6px;">
+            <strong>Official Inspection Log:</strong>
+            ${historyRows
+              .slice(-4)
+              .map(
+                (ins) =>
+                  `<div>• ${escapeHtml(ins.date)} — <strong>${ins.mileageKm!.toLocaleString(
+                    'en-US'
+                  )} km</strong> (${escapeHtml(ins.result)})</div>`
+              )
+              .join('')}
+           </div>`
+        : '';
+
     extraBody = `
       <div class="sc-inline-km" style="flex-direction:column;align-items:stretch;">
-        ${portalBtn}
+        ${historyHtml}
+        ${autoSyncBtn}
         <div style="display:flex;gap:5px;width:100%;">
-          <input id="sc-inline-km-input" class="sc-input" type="number" placeholder="Enter official portal km (e.g. 28500)" value="${escapeHtml(
+          <input id="sc-inline-km-input" class="sc-input" style="text-transform:none;" type="text" placeholder="Or enter km / paste MIT table" value="${escapeHtml(
             manualPortalKm
           )}" />
-          <button id="sc-inline-km-btn" class="sc-small-btn primary" style="white-space:nowrap;" type="button">Check ±7,000 km</button>
+          <button id="sc-inline-km-btn" class="sc-small-btn" style="white-space:nowrap;" type="button">Check ±7,000</button>
         </div>
       </div>
     `;
@@ -447,6 +481,30 @@ function renderOverlay(): void {
     void triggerAnalysis(false);
   });
 
+  shadow.getElementById('sc-autosync-km-btn')?.addEventListener('click', async () => {
+    const effCountry = r.identifiers.plateCountry ?? r.listing.country;
+    const plate = r.identifiers.plate;
+    if (!plate) return;
+
+    const isMoto = effCountry === 'IT' && /^[A-Z]{2}[0-9]{5}$/.test(plate);
+    const target: ActivePortalTarget = {
+      plate,
+      country: effCountry,
+      isMoto,
+      createdAt: Date.now(),
+    };
+    await chrome.storage.local.set({ [ACTIVE_PORTAL_TARGET_KEY]: target });
+    const portalUrl =
+      effCountry === 'GB'
+        ? 'https://www.check-mot.service.gov.uk/'
+        : 'https://www.ilportaledellautomobilista.it/interrogazionistoricorevisioni/spa/';
+    window.open(
+      portalUrl,
+      'scarner_official_km_sync',
+      'popup=yes,width=640,height=740,left=120,top=80'
+    );
+  });
+
   const inlineKmInput = shadow.getElementById('sc-inline-km-input') as HTMLInputElement | null;
   const applyInlineKm = (): void => {
     if (!inlineKmInput) return;
@@ -459,6 +517,17 @@ function renderOverlay(): void {
   shadow.getElementById('sc-inline-km-btn')?.addEventListener('click', applyInlineKm);
   inlineKmInput?.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') applyInlineKm();
+  });
+  inlineKmInput?.addEventListener('paste', (ev) => {
+    const pasted = ev.clipboardData?.getData('text') ?? '';
+    if (pasted.includes('\n') || /\d{1,2}[/.-]\d{1,2}[/.-]\d{4}/.test(pasted)) {
+      ev.preventDefault();
+      manualPortalKm = pasted.trim();
+      if (r.identifiers.plate && !manualPlate) {
+        manualPlate = r.identifiers.plate;
+      }
+      void triggerAnalysis(false);
+    }
   });
 
   shadow.getElementById('sc-copy-id')?.addEventListener('click', () => {
@@ -514,7 +583,9 @@ async function triggerAnalysis(forceOcr: boolean): Promise<void> {
   isScanning = true;
   renderOverlay();
 
-  const parsedKm = manualPortalKm ? Number(manualPortalKm.replace(/[^\d]/g, '')) : null;
+  const trimmedKmInput = manualPortalKm.trim();
+  const isSimpleDigits = /^\d[\d.,\s]*$/.test(trimmedKmInput);
+  const parsedKm = isSimpleDigits ? Number(trimmedKmInput.replace(/[^\d]/g, '')) : null;
 
   try {
     const response = await chrome.runtime.sendMessage({
@@ -523,6 +594,7 @@ async function triggerAnalysis(forceOcr: boolean): Promise<void> {
       manualPlate: manualPlate || null,
       manualVin: manualVin || null,
       manualPortalMileageKm: parsedKm && Number.isFinite(parsedKm) && parsedKm > 0 ? parsedKm : null,
+      manualInspectionsText: trimmedKmInput || null,
       forceOcr,
     });
 
@@ -567,6 +639,16 @@ async function evaluateCurrentPage(): Promise<void> {
   currentListing = extracted;
   await triggerAnalysis(false);
 }
+
+// Re-verify automatically in real time as soon as the official portal popup captures inspection km
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName === 'local' && changes[LOCAL_INSPECTIONS_CACHE_KEY] && currentListing && !isScanning) {
+    if (currentReport?.identifiers.plate && !manualPlate) {
+      manualPlate = currentReport.identifiers.plate;
+    }
+    void triggerAnalysis(false);
+  }
+});
 
 // Initial evaluation + SPA navigation watcher for AutoScout24 Next.js router
 void evaluateCurrentPage();

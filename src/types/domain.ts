@@ -147,6 +147,7 @@ export interface ExternalVehicleData {
   latestRecordedMileageKm: number | null;
   latestMileageSource: string | null;
   mileageHistory: { date: string; km: number; source: string }[];
+  noInspectionsRecordedSince2018?: boolean;
   insured: boolean | null;
   openRecallFlag: boolean | null;
   taxiUse: boolean | null;

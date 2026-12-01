@@ -47,19 +47,28 @@ export async function recordTelemetryEvent(
   }
 }
 
+import { PENDING_INSPECTIONS_SYNC_KEY } from '../providers/inspectionsCache';
+
 export async function flushTelemetryToGitHub(
   settings: ExtensionSettings
 ): Promise<{ sent: number; ok: boolean; detail: string }> {
-  const stored = await chrome.storage.local.get([STORAGE_PENDING_KEY]);
+  const stored = await chrome.storage.local.get([
+    STORAGE_PENDING_KEY,
+    PENDING_INSPECTIONS_SYNC_KEY,
+  ]);
   const pending: TelemetryEvent[] = Array.isArray(stored[STORAGE_PENDING_KEY])
     ? stored[STORAGE_PENDING_KEY]
     : [];
+  const pendingInspections = Array.isArray(stored[PENDING_INSPECTIONS_SYNC_KEY])
+    ? stored[PENDING_INSPECTIONS_SYNC_KEY]
+    : [];
 
-  if (pending.length === 0) {
+  if (pending.length === 0 && pendingInspections.length === 0) {
     return { sent: 0, ok: true, detail: 'No pending telemetry events to sync.' };
   }
 
   const batch = pending.slice(0, 25);
+  const inspectionsBatch = pendingInspections.slice(0, 20);
 
   // Mode A: Public Serverless Relay URL (e.g., Cloudflare Worker forwarding to GitHub repository_dispatch)
   if (settings.telemetryRelayUrl?.trim()) {
@@ -67,12 +76,19 @@ export async function flushTelemetryToGitHub(
       const res = await fetch(settings.telemetryRelayUrl.trim(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ events: batch }),
+        body: JSON.stringify({ events: batch, inspections: inspectionsBatch }),
         signal: AbortSignal.timeout(7000),
       });
       if (res.ok) {
-        await chrome.storage.local.set({ [STORAGE_PENDING_KEY]: pending.slice(batch.length) });
-        return { sent: batch.length, ok: true, detail: `Synced ${batch.length} event(s) via GitHub relay.` };
+        await chrome.storage.local.set({
+          [STORAGE_PENDING_KEY]: pending.slice(batch.length),
+          [PENDING_INSPECTIONS_SYNC_KEY]: pendingInspections.slice(inspectionsBatch.length),
+        });
+        return {
+          sent: batch.length + inspectionsBatch.length,
+          ok: true,
+          detail: `Synced ${batch.length} event(s) and ${inspectionsBatch.length} hashed inspection record(s) via GitHub relay.`,
+        };
       }
       return { sent: 0, ok: false, detail: `Relay returned HTTP ${res.status}.` };
     } catch {
@@ -95,17 +111,20 @@ export async function flushTelemetryToGitHub(
           },
           body: JSON.stringify({
             event_type: 'scarner_telemetry',
-            client_payload: { events: batch },
+            client_payload: { events: batch, inspections: inspectionsBatch },
           }),
           signal: AbortSignal.timeout(8000),
         }
       );
       if (res.status === 204 || res.ok) {
-        await chrome.storage.local.set({ [STORAGE_PENDING_KEY]: pending.slice(batch.length) });
+        await chrome.storage.local.set({
+          [STORAGE_PENDING_KEY]: pending.slice(batch.length),
+          [PENDING_INSPECTIONS_SYNC_KEY]: pendingInspections.slice(inspectionsBatch.length),
+        });
         return {
-          sent: batch.length,
+          sent: batch.length + inspectionsBatch.length,
           ok: true,
-          detail: `Dispatched ${batch.length} event(s) to GitHub (${settings.githubTelemetryRepo}).`,
+          detail: `Dispatched ${batch.length} event(s) and ${inspectionsBatch.length} hashed inspection record(s) to GitHub (${settings.githubTelemetryRepo}).`,
         };
       }
       return { sent: 0, ok: false, detail: `GitHub API returned HTTP ${res.status}.` };
@@ -117,7 +136,7 @@ export async function flushTelemetryToGitHub(
   return {
     sent: 0,
     ok: false,
-    detail: 'Events saved locally. Configure a Relay URL or GitHub Token in Options to push to GitHub.',
+    detail: 'Saved locally. Configure a Relay URL or GitHub Token in Options to share hashed cache to GitHub.',
   };
 }
 

@@ -109,6 +109,7 @@ export interface AnalyzeMessage {
   manualPlate?: string | null;
   manualVin?: string | null;
   manualPortalMileageKm?: number | null;
+  manualInspectionsText?: string | null;
   forceOcr?: boolean;
 }
 
@@ -157,7 +158,8 @@ async function handleAnalyzeListing(msg: AnalyzeMessage): Promise<VerificationRe
     msg.listing,
     identifiers,
     settings,
-    msg.manualPortalMileageKm
+    msg.manualPortalMileageKm,
+    msg.manualInspectionsText
   );
   const report = buildVerificationReport(msg.listing, identifiers, external);
 

@@ -190,16 +190,31 @@ export function buildVerificationReport(
       source: external.latestMileageSource ?? 'Inspection Registry',
       conditionalNote: note,
     });
+  } else if (external.noInspectionsRecordedSince2018) {
+    const currentYr = new Date().getFullYear();
+    const vehicleAge = listing.registrationYear ? currentYr - listing.registrationYear : 0;
+    const dueAlready = vehicleAge >= 5;
+    comparisons.push({
+      key: 'mileage',
+      label: 'Mileage & Inspection Record',
+      listingValue: fmtKm(listing.mileageKm),
+      databaseValue: '0 inspections recorded since 06/2018',
+      status: dueAlready ? 'attention' : 'consistent',
+      source: 'Official MIT Inspection Portal',
+      conditionalNote: dueAlready
+        ? `The official registry indicates 0 periodic inspections since June 2018, whereas a ${listing.registrationYear} vehicle would typically be expected to have completed a statutory 4-year inspection; this might reflect recent foreign import or off-road storage.`
+        : 'The official registry confirms 0 periodic inspections since June 2018, which aligns with a vehicle under the 4-year threshold for its first mandatory inspection.',
+    });
   } else {
     comparisons.push({
       key: 'mileage',
       label: 'Mileage (±7,000 km)',
       listingValue: fmtKm(listing.mileageKm),
-      databaseValue: 'Check free portal / enter km',
+      databaseValue: '1-click Auto-Sync ready',
       status: 'unverified',
-      source: 'Official Portal Check',
+      source: 'Official Portal Auto-Sync',
       conditionalNote:
-        'An unauthenticated odometer API is not available for this vehicle; you may open the free official portal below and enter the recorded km to evaluate the ±7,000 km tolerance.',
+        'Click "Auto-Sync Official Km" below to pre-fill the plate on the official Ministry portal; once you enter the portal CAPTCHA, Scarner will capture and verify all inspection km automatically.',
     });
   }
 

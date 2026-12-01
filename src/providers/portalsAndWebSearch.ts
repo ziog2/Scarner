@@ -56,6 +56,15 @@ const ALL_PORTALS: FreePortalCheck[] = [
     accessNote: 'Free official police check by Plate or VIN',
   },
   {
+    id: 'it-veicolo-web',
+    country: 'IT',
+    title: 'Veicolo Free Personal Plate Lookup (Specs, RCA & Inspection)',
+    authority: 'Veicolo Web (RS1 Project)',
+    lookupBy: 'Plate',
+    url: 'https://veicolo.app/cerca',
+    accessNote: 'Free personal web lookup (daily free quota)',
+  },
+  {
     id: 'eu-safety-gate',
     country: 'EU',
     title: 'EU Safety Gate (RAPEX) Official Recall Search',
