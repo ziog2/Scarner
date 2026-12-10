@@ -496,7 +496,7 @@
     const vin = v.vin || (v.vinFromText.length === 1 ? v.vinFromText[0] : null);
 
     if (plate) {
-      out.push(check('identita', 'ok', 'Targa trovata: ' + plate, v.plate ? 'Indicata nell\'annuncio.' : 'Trovata nel testo dell\'annuncio: verificala sulle foto.'));
+      out.push(check('identita', 'ok', 'Targa trovata: ' + plate, v.plateSource === 'utente' ? 'Inserita da te.' : v.plate ? 'Indicata nell\'annuncio.' : 'Trovata nel testo dell\'annuncio: verificala sulle foto.'));
       const est = estimatePlateYear(plate);
       if (est && reg) {
         const diff = est - reg.getUTCFullYear();

@@ -35,24 +35,37 @@
     b.textContent = text;
   }
 
-  function selectVehicleType(type) {
-    const opts = [...document.querySelectorAll('.SelectComponent__select__optionsUl-li, li')];
-    const li = opts.find((o) => o.textContent.trim().toUpperCase() === type);
-    if (li) { li.click(); return true; }
-    return false;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function vehicleTypeValue() {
+    const v = document.querySelector('.SelectComponent__select-valueInput');
+    return v ? v.value.trim().toUpperCase() : '';
   }
 
-  function fill() {
+  // Il menu è un componente React: bisogna prima aprirlo e poi cliccare l'opzione.
+  async function selectVehicleType(type) {
+    for (let i = 0; i < 3 && vehicleTypeValue() !== type; i++) {
+      const sel = document.getElementById('Select') || document.querySelector('.SelectComponent__select');
+      if (!sel) return false;
+      sel.click();
+      await sleep(200);
+      const li = [...document.querySelectorAll('.SelectComponent__select__optionsUl-li')]
+        .find((o) => o.textContent.trim().toUpperCase() === type);
+      if (li) li.click();
+      await sleep(200);
+    }
+    return vehicleTypeValue() === type;
+  }
+
+  async function fill() {
     const plateInput = document.querySelector('input[placeholder^="Targa"]');
     if (!plateInput) return false;
-    if (!selectVehicleType(pending.vehicleType || 'AUTOVEICOLO')) {
-      const sel = document.querySelector('.SelectComponent__select-valueInput, #Select');
-      if (sel) { sel.click(); setTimeout(() => selectVehicleType(pending.vehicleType || 'AUTOVEICOLO'), 200); }
-    }
+    const typeOk = await selectVehicleType(pending.vehicleType || 'AUTOVEICOLO');
     setReactValue(plateInput, pending.plate);
     const captcha = document.querySelector('input[placeholder*="captcha" i]');
     if (captcha) captcha.focus();
-    banner('Scarner: targa ' + pending.plate + ' inserita. Scrivi il captcha, premi "Valida" e poi "Avvia Ricerca": i km verranno letti in automatico.');
+    banner('Scarner: targa ' + pending.plate + ' inserita' + (typeOk ? '' : ' (scegli tu "' + (pending.vehicleType || 'AUTOVEICOLO') + '" come tipologia)') +
+      '. Scrivi il captcha, premi "Valida" e poi "Avvia Ricerca": i km verranno letti in automatico.');
     return true;
   }
 
@@ -89,8 +102,10 @@
     const r = await send({ type: 'getPending', service: 'revisioni' });
     pending = r.ok ? r.data : null;
     if (!pending || !pending.plate) return;
-    let tries = 0;
-    const iv = setInterval(() => { if (fill() || ++tries > 40) clearInterval(iv); }, 250);
+    for (let tries = 0; tries < 40; tries++) {
+      if (await fill()) break;
+      await sleep(250);
+    }
     new MutationObserver(() => { clearTimeout(start._t); start._t = setTimeout(scanResults, 400); })
       .observe(document.documentElement, { childList: true, subtree: true, characterData: true });
   }

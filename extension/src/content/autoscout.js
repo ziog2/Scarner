@@ -67,7 +67,7 @@
 
   function effectiveVehicle() {
     const v = Object.assign({}, state.vehicle);
-    if (state.user.plate) v.plate = Core.normalizePlate(state.user.plate);
+    if (state.user.plate) { v.plate = Core.normalizePlate(state.user.plate); v.plateSource = 'utente'; }
     if (state.user.vin) v.vin = state.user.vin.toUpperCase().replace(/\s/g, '');
     return v;
   }
@@ -210,7 +210,7 @@
   function renderData(v) {
     const rows = [
       ['Veicolo', [v.make, v.model, v.version].filter(Boolean).join(' ')],
-      ['Prima immatricolazione', v.firstRegistration ? Core.fmtDate(Core.parseDate(v.firstRegistration)) : '—'],
+      ['Prima immatricolazione', v.firstRegistration ? Core.fmtDate(Core.parseDate(v.firstRegistration)).slice(3) : '—'],
       ['Chilometri', v.mileageKm != null ? Core.fmtKm(v.mileageKm) : '—'],
       ['Alimentazione / potenza', [v.fuel, v.powerKw && (v.powerKw + ' kW / ' + v.powerHp + ' CV')].filter(Boolean).join(' · ') || '—'],
       ['Classe Euro', v.euroClass || '—'],
