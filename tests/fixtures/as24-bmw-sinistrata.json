@@ -1,0 +1,51 @@
+{
+  "props": {
+    "pageProps": {
+      "listingDetails": {
+        "id": "2d5d1768-7b89-46c7-b564-d4d942a336cc",
+        "title": "BMW 114 114d 5p. Sport auto sinistrata",
+        "description": "Bmw 114d cambio manuale sinistrata anno 2016 km 127000 auto da ripristinare Motore /radiatori ok <br />Air bag da sostituire e meccanica anteriore",
+        "partnerIntegrations": [
+          { "partnerName": "Carfax", "partnerType": "VehicleHistory", "partnerUrl": "https://www.carfax.eu/it/partner/autoscout24-italy/example" }
+        ],
+        "price": { "priceEvaluation": 0, "priceFormatted": "€ 4.990" },
+        "prices": { "public": { "priceRaw": 4990, "median": 8300 } },
+        "seller": { "type": "Dealer", "companyName": "Concessionario di prova" },
+        "location": { "city": "Cuneo - CN", "countryCode": "IT" },
+        "warrantyExists": false,
+        "createdTimestampWithOffset": "2026-12-10T09:21:02.055Z",
+        "vehicle": {
+          "make": "BMW",
+          "model": "114",
+          "modelGroup": "Serie 1",
+          "modelVersionInput": "114d 5p. Sport auto sinistrata",
+          "mileageInKm": "127.845 km",
+          "mileageInKmRaw": 127845,
+          "firstRegistrationDate": "12/2016",
+          "firstRegistrationDateRaw": "2016-12-01",
+          "fuelCategory": { "formatted": "Diesel", "raw": "D" },
+          "rawPowerInKw": 70,
+          "rawPowerInHp": 95,
+          "transmissionType": "Manuale",
+          "environmentEuDirective": { "formatted": "Euro 6" },
+          "hadAccident": false,
+          "hasFullServiceHistory": false,
+          "licensePlate": null,
+          "noOfPreviousOwners": null,
+          "damageConditions": [],
+          "originalMarket": "Italia",
+          "offerType": "U",
+          "rawData": {
+            "classification": { "modelGeneration": { "formatted": "F20/F21" } },
+            "condition": {
+              "damage": { "accidentFree": true, "damageConditions": [], "hasRepairedDamages": null, "isCurrentlyDamaged": null, "isRoadworthy": null },
+              "numberOfPreviousOwnersExtended": { "raw": null }
+            },
+            "maintenance": { "hasFullServiceHistory": { "raw": false } },
+            "originalMarket": { "formatted": "Italia" }
+          }
+        }
+      }
+    }
+  }
+}

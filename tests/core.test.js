@@ -1,0 +1,145 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const Core = require('../extension/src/lib/core.js');
+const Src = require('../extension/src/lib/sources.js');
+const fixture = require('./fixtures/as24-bmw-sinistrata.json');
+
+const NOW = new Date('2026-12-10T12:00:00Z');
+const byTitle = (checks, re) => checks.find((c) => re.test(c.title));
+
+test('estrae i dati principali dal JSON di AutoScout24', () => {
+  const v = Core.extractFromNextData(fixture);
+  assert.equal(v.make, 'BMW');
+  assert.equal(v.mileageKm, 127845);
+  assert.equal(v.firstRegistration, '2016-12-01');
+  assert.equal(v.price, 4990);
+  assert.equal(v.priceMedian, 8300);
+  assert.equal(v.hadAccident, false);
+  assert.equal(v.accidentDeclared, true);
+  assert.equal(v.partners[0].name, 'Carfax');
+  assert.ok(!v.description.includes('<br'));
+});
+
+test('restituisce null se la pagina non è un annuncio', () => {
+  assert.equal(Core.extractFromNextData({ props: { pageProps: {} } }), null);
+});
+
+test('segnala la contraddizione "senza incidenti" vs testo "sinistrata"', () => {
+  const v = Core.extractFromNextData(fixture);
+  const checks = Core.analyze(v, { now: NOW });
+  const c = byTitle(checks, /Contraddizione/);
+  assert.ok(c, 'manca il controllo di contraddizione');
+  assert.equal(c.status, 'alert');
+  assert.match(c.detail, /sinistrata/);
+});
+
+test('segnala prezzo molto sotto la mediana', () => {
+  const v = Core.extractFromNextData(fixture);
+  const c = byTitle(Core.analyze(v, { now: NOW }), /sotto la media/);
+  assert.equal(c.status, 'warn');
+});
+
+test('media km/anno plausibile e nessuna discrepanza km testo (127000 vs 127845)', () => {
+  const v = Core.extractFromNextData(fixture);
+  const checks = Core.analyzeMileage(v, NOW);
+  assert.equal(checks[0].status, 'ok');
+  assert.ok(!byTitle(checks, /descrizione diversi/));
+});
+
+test('km bassi sospetti e km in descrizione diversi', () => {
+  const v = { mileageKm: 9000, firstRegistration: '2016-01-01', description: 'Auto perfetta, km 190.000 tagliandati' };
+  const checks = Core.analyzeMileage(v, NOW);
+  assert.equal(checks[0].status, 'warn');
+  assert.ok(byTitle(checks, /descrizione diversi/));
+});
+
+test('storico revisioni: rileva km in calo e annuncio sotto l\'ultima revisione', () => {
+  const v = { mileageKm: 90000 };
+  const checks = Core.analyzeRevisioni(v, {
+    plate: 'AB123CD',
+    records: [
+      { date: '2019-05-10', km: 80000 },
+      { date: '2021-05-12', km: 120000 },
+      { date: '2023-05-02', km: 95000 },
+    ],
+  });
+  assert.ok(byTitle(checks, /in calo/));
+  assert.ok(byTitle(checks, /inferiori all'ultima revisione/));
+  assert.ok(checks.every((c) => c.status === 'alert'));
+});
+
+test('storico revisioni coerente', () => {
+  const checks = Core.analyzeRevisioni({ mileageKm: 130000 }, { plate: 'X', records: [{ date: '2020-01-01', km: 60000 }, { date: '2022-01-01', km: 100000 }] });
+  assert.equal(checks.length, 1);
+  assert.equal(checks[0].status, 'ok');
+});
+
+test('parse tabella revisioni con intestazione', () => {
+  const rows = [
+    ['Data revisione', 'Esito', 'Km rilevati'],
+    ['12/05/2021', 'REGOLARE', '120.345'],
+    ['10/05/2019', 'REGOLARE', '80.001'],
+  ];
+  assert.deepEqual(Core.parseRevisioniRows(rows), [
+    { date: '2021-05-12', km: 120345, esito: 'REGOLARE' },
+    { date: '2019-05-10', km: 80001, esito: 'REGOLARE' },
+  ]);
+});
+
+test('parse testo revisioni (fallback)', () => {
+  const text = 'Revisione del 12/05/2021\nEsito: Regolare\nChilometri: 120.345\n\nRevisione del 10/05/2019\nEsito: Regolare\nKm 80001';
+  const recs = Core.parseRevisioniText(text);
+  assert.deepEqual(recs.map((r) => r.km), [120345, 80001]);
+});
+
+test('VIN: validazione, costruttore, cifra di controllo', () => {
+  const a = Core.analyzeVin('1M8GDM9AXKP042788'); // VIN di esempio con check digit corretto
+  assert.equal(a.valid, true);
+  assert.equal(a.checkDigit, true);
+  const b = Core.analyzeVin('WBA1S510X05F1234');
+  assert.equal(b.valid, false);
+  const c = Core.analyzeVin('WBA1S51000VZ12345');
+  assert.equal(c.manufacturer, 'BMW');
+  assert.equal(Core.analyzeVin('WBAIS510005F12345').valid, false);
+});
+
+test('VIN di altra marca genera allarme', () => {
+  const v = Core.extractFromNextData(fixture);
+  v.vin = 'ZFA31200000123456';
+  const c = byTitle(Core.analyzeIdentity(v, NOW), /altra marca/);
+  assert.equal(c.status, 'alert');
+});
+
+test('targhe italiane: riconoscimento e stima anno', () => {
+  assert.deepEqual(Core.findItalianPlates('targa FK 123 AB in ottimo stato'), ['FK123AB']);
+  assert.equal(Core.isItalianPlate('AI123BC'), false); // I non ammessa
+  const y = Core.estimatePlateYear('FK123AB');
+  assert.ok(y >= 2016 && y <= 2018, 'stima ' + y);
+  assert.equal(Core.estimatePlateYear('ABC'), null);
+});
+
+test('targa molto più recente dell\'auto -> possibile import', () => {
+  const v = Core.extractFromNextData(fixture);
+  v.plate = 'GZ123AB';
+  const c = byTitle(Core.analyzeIdentity(v, NOW), /più recente/);
+  assert.ok(c);
+});
+
+test('parole chiave danni multilingua', () => {
+  assert.equal(Core.findDamageKeywords('Unfallwagen, Motorschaden').length, 2);
+  assert.equal(Core.findDamageKeywords('Auto perfetta, tagliandata').length, 0);
+});
+
+test('link richiami per marca', () => {
+  assert.match(Src.recallPageFor('Mercedes-Benz'), /mercedes-benz\.it/);
+  assert.match(Src.recallPageFor('Citroën'), /citroen\.it/);
+  assert.equal(Src.recallPageFor('MarcaInesistente'), null);
+});
+
+test('decodifica NHTSA confrontata con la marca', () => {
+  const v = { make: 'BMW' };
+  assert.equal(Core.compareVinDecode(v, { Make: 'BMW', Model: 'X1', ModelYear: '2016', ErrorCode: '0' })[0].status, 'ok');
+  assert.equal(Core.compareVinDecode(v, { Make: 'FIAT', ErrorCode: '0' })[0].status, 'warn');
+});

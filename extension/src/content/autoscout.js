@@ -1,0 +1,388 @@
+/*
+ * Scarner - content script per le pagine di dettaglio AutoScout24.
+ * Legge i dati dell'annuncio dal JSON di Next.js (__NEXT_DATA__), esegue i controlli
+ * locali e mostra un pannello con i risultati e i collegamenti alle verifiche gratuite.
+ */
+(function () {
+  'use strict';
+  const Core = globalThis.ScarnerCore;
+  const Src = globalThis.ScarnerSources;
+  if (!Core || !Src || window.__scarnerLoaded) return;
+  window.__scarnerLoaded = true;
+
+  const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+
+  const state = {
+    url: null,
+    vehicle: null,
+    user: { plate: '', vin: '' },
+    revisioni: null,
+    nhtsa: null,
+    open: false,
+  };
+
+  // -------------------------------------------------------------------------
+  // Lettura dati
+  // -------------------------------------------------------------------------
+
+  function listingIdFromUrl(url) {
+    const m = String(url).match(UUID_RE);
+    return m ? m[1].toLowerCase() : null;
+  }
+
+  function parseNextDataFromDocument(doc) {
+    const el = doc.getElementById('__NEXT_DATA__');
+    if (!el) return null;
+    try { return JSON.parse(el.textContent); } catch (e) { return null; }
+  }
+
+  async function loadVehicle() {
+    const wantedId = listingIdFromUrl(location.href);
+    let nd = parseNextDataFromDocument(document);
+    let v = nd ? Core.extractFromNextData(nd) : null;
+    // Navigazione interna (SPA): __NEXT_DATA__ può riferirsi alla prima pagina caricata.
+    if ((!v || (wantedId && v.id && v.id.toLowerCase() !== wantedId)) && wantedId) {
+      try {
+        const html = await (await fetch(location.href, { credentials: 'include' })).text();
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        nd = parseNextDataFromDocument(doc);
+        v = nd ? Core.extractFromNextData(nd) : null;
+      } catch (e) { v = null; }
+    }
+    if (v && !v.id) v.id = wantedId;
+    return v;
+  }
+
+  function storageKeys(id) {
+    return { user: 'user:' + id, revisioni: 'revisioni:' + id, nhtsa: 'nhtsa:' + id };
+  }
+
+  async function loadStored(id) {
+    const k = storageKeys(id);
+    const data = await chrome.storage.local.get([k.user, k.revisioni, k.nhtsa]);
+    state.user = data[k.user] || { plate: '', vin: '' };
+    state.revisioni = data[k.revisioni] || null;
+    state.nhtsa = data[k.nhtsa] || null;
+  }
+
+  function effectiveVehicle() {
+    const v = Object.assign({}, state.vehicle);
+    if (state.user.plate) v.plate = Core.normalizePlate(state.user.plate);
+    if (state.user.vin) v.vin = state.user.vin.toUpperCase().replace(/\s/g, '');
+    return v;
+  }
+
+  function currentPlate(v) {
+    return v.plate || (v.plateFromText.length === 1 ? v.plateFromText[0] : '');
+  }
+
+  function currentVin(v) {
+    return v.vin || (v.vinFromText.length === 1 ? v.vinFromText[0] : '');
+  }
+
+  function send(msg) {
+    return new Promise((resolve) => chrome.runtime.sendMessage(msg, (r) => resolve(r || { ok: false, error: chrome.runtime.lastError && chrome.runtime.lastError.message })));
+  }
+
+  // -------------------------------------------------------------------------
+  // UI (Shadow DOM, nessun innerHTML con dati dell'annuncio)
+  // -------------------------------------------------------------------------
+
+  const host = document.createElement('div');
+  host.id = 'scarner-root';
+  host.style.cssText = 'all:initial;position:fixed;z-index:2147483646;right:16px;bottom:16px;';
+  const shadow = host.attachShadow({ mode: 'open' });
+  const style = document.createElement('style');
+  style.textContent = `
+    :host { all: initial; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    .fab { display:flex; align-items:center; gap:8px; border:0; border-radius:999px; padding:10px 16px; background:#1f2937; color:#fff; font-size:14px; font-weight:600; cursor:pointer; box-shadow:0 4px 14px rgba(0,0,0,.25); }
+    .fab .dot { width:10px; height:10px; border-radius:50%; background:#9ca3af; }
+    .panel { position:fixed; right:16px; bottom:70px; width:420px; max-width:calc(100vw - 32px); max-height:calc(100vh - 100px); overflow:auto; background:#fff; color:#111827; border-radius:12px; box-shadow:0 10px 40px rgba(0,0,0,.3); font-size:13px; line-height:1.4; }
+    header { position:sticky; top:0; background:#1f2937; color:#fff; padding:12px 14px; display:flex; justify-content:space-between; align-items:center; }
+    header h1 { font-size:15px; margin:0; }
+    header small { opacity:.75; display:block; font-weight:400; }
+    header button { background:transparent; border:0; color:#fff; font-size:20px; cursor:pointer; }
+    section { padding:10px 14px; border-bottom:1px solid #e5e7eb; }
+    h2 { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:#6b7280; margin:0 0 8px; }
+    .summary { display:flex; gap:6px; flex-wrap:wrap; }
+    .pill { border-radius:999px; padding:2px 8px; font-size:12px; font-weight:600; }
+    .s-alert { background:#fee2e2; color:#991b1b; } .s-warn { background:#fef3c7; color:#92400e; }
+    .s-ok { background:#dcfce7; color:#166534; } .s-info { background:#e0e7ff; color:#3730a3; } .s-todo { background:#f3f4f6; color:#374151; }
+    .check { display:flex; gap:8px; padding:6px 0; border-top:1px dashed #f3f4f6; }
+    .check:first-of-type { border-top:0; }
+    .check .badge { flex:0 0 auto; width:22px; height:22px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:700; }
+    .check b { display:block; }
+    .check span { color:#4b5563; }
+    table { width:100%; border-collapse:collapse; }
+    td { padding:2px 0; vertical-align:top; } td:first-child { color:#6b7280; width:42%; }
+    .row { display:flex; gap:6px; margin-bottom:6px; }
+    input { flex:1; min-width:0; padding:6px 8px; border:1px solid #d1d5db; border-radius:6px; font-size:13px; text-transform:uppercase; }
+    input.lc { text-transform:none; }
+    button.act { padding:6px 10px; border-radius:6px; border:1px solid #1f2937; background:#1f2937; color:#fff; font-size:12px; cursor:pointer; }
+    button.act.sec { background:#fff; color:#1f2937; }
+    button.act:disabled { opacity:.4; cursor:not-allowed; }
+    .links { display:flex; flex-direction:column; gap:6px; }
+    .link { display:flex; justify-content:space-between; gap:8px; align-items:center; }
+    .link div { flex:1; } .link small { color:#6b7280; display:block; }
+    ul.limits { margin:0; padding-left:18px; color:#4b5563; } ul.limits li { margin-bottom:4px; }
+    .note { color:#6b7280; font-size:12px; }
+    .toast { position:fixed; right:16px; bottom:120px; background:#111827; color:#fff; padding:8px 12px; border-radius:8px; font-size:12px; }
+  `;
+  shadow.appendChild(style);
+
+  function el(tag, attrs, children) {
+    const e = document.createElement(tag);
+    for (const [k, val] of Object.entries(attrs || {})) {
+      if (k === 'class') e.className = val;
+      else if (k === 'text') e.textContent = val;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), val);
+      else if (val !== false && val != null) e.setAttribute(k, val === true ? '' : val);
+    }
+    for (const c of [].concat(children || [])) if (c != null) e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+    return e;
+  }
+
+  const ICON = { alert: '!', warn: '?', ok: '✓', info: 'i', todo: '…' };
+  const LABEL = { alert: 'allarmi', warn: 'attenzione', ok: 'ok', info: 'info', todo: 'da verificare' };
+  const CAT = { identita: 'Identità (targa / telaio)', km: 'Chilometri', sinistri: 'Sinistri e danni', richiami: 'Richiami', prezzo: 'Prezzo', annuncio: 'Annuncio e venditore' };
+
+  function toast(msg) {
+    const t = el('div', { class: 'toast', text: msg });
+    shadow.appendChild(t);
+    setTimeout(() => t.remove(), 3500);
+  }
+
+  async function copy(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) { return false; }
+  }
+
+  function openUrl(url) { window.open(url, '_blank', 'noopener'); }
+
+  async function copyAndOpen(value, url, what) {
+    if (value) {
+      const ok = await copy(value);
+      toast(ok ? what + ' copiato negli appunti: incollalo nel modulo.' : 'Apri il modulo e inserisci ' + what + ': ' + value);
+    }
+    openUrl(url);
+  }
+
+  function computeChecks() {
+    const v = effectiveVehicle();
+    const checks = Core.analyze(v, { revisioni: state.revisioni });
+    if (state.nhtsa && state.nhtsa.vin === currentVin(v)) checks.push(...Core.compareVinDecode(v, state.nhtsa.result));
+    // Richiami: sempre "da verificare" con link alla fonte ufficiale.
+    const page = Src.recallPageFor(v.make);
+    checks.push({
+      category: 'richiami', status: 'todo',
+      title: currentVin(v) ? 'Verifica i richiami con il telaio' : 'Serve il numero di telaio',
+      detail: (page ? 'Usa il pulsante "Richiami ' + v.make + '" qui sotto: è la pagina ufficiale del costruttore. ' : 'Per ' + (v.make || 'questa marca') + ' prova la ricerca UNRAE o il concessionario ufficiale. ') +
+        'Per i richiami per modello vedi anche KBA ed EU Safety Gate.',
+    });
+    return { v, checks };
+  }
+
+  function renderSummary(checks) {
+    const counts = {};
+    for (const c of checks) counts[c.status] = (counts[c.status] || 0) + 1;
+    return el('div', { class: 'summary' }, ['alert', 'warn', 'ok', 'info', 'todo'].filter((s) => counts[s]).map((s) =>
+      el('span', { class: 'pill s-' + s, text: counts[s] + ' ' + LABEL[s] })));
+  }
+
+  function renderChecks(checks) {
+    const frag = document.createDocumentFragment();
+    for (const cat of Object.keys(CAT)) {
+      const items = checks.filter((c) => c.category === cat);
+      if (!items.length) continue;
+      const order = { alert: 0, warn: 1, todo: 2, info: 3, ok: 4 };
+      items.sort((a, b) => order[a.status] - order[b.status]);
+      frag.appendChild(el('section', {}, [
+        el('h2', { text: CAT[cat] }),
+        ...items.map((c) => el('div', { class: 'check' }, [
+          el('div', { class: 'badge s-' + c.status, text: ICON[c.status] }),
+          el('div', {}, [el('b', { text: c.title }), el('span', { text: c.detail })]),
+        ])),
+      ]));
+    }
+    return frag;
+  }
+
+  function renderData(v) {
+    const rows = [
+      ['Veicolo', [v.make, v.model, v.version].filter(Boolean).join(' ')],
+      ['Prima immatricolazione', v.firstRegistration ? Core.fmtDate(Core.parseDate(v.firstRegistration)) : '—'],
+      ['Chilometri', v.mileageKm != null ? Core.fmtKm(v.mileageKm) : '—'],
+      ['Alimentazione / potenza', [v.fuel, v.powerKw && (v.powerKw + ' kW / ' + v.powerHp + ' CV')].filter(Boolean).join(' · ') || '—'],
+      ['Classe Euro', v.euroClass || '—'],
+      ['Mercato di origine', v.originalMarket || '—'],
+      ['Prezzo', v.price ? v.price.toLocaleString('it-IT') + ' €' : '—'],
+      ['Venditore', [v.sellerType === 'Dealer' ? 'Rivenditore' : v.sellerType === 'Private' ? 'Privato' : v.sellerType, v.sellerName, v.city].filter(Boolean).join(' · ') || '—'],
+    ];
+    return el('section', {}, [
+      el('h2', { text: 'Dati letti dall\'annuncio' }),
+      el('table', {}, rows.map(([k, val]) => el('tr', {}, [el('td', { text: k }), el('td', { text: val })]))),
+    ]);
+  }
+
+  function renderIdInputs(v) {
+    const plateIn = el('input', { placeholder: 'Targa (es. AB123CD)', value: currentPlate(v), maxlength: 10 });
+    const vinIn = el('input', { placeholder: 'Telaio / VIN (17 caratteri)', value: currentVin(v), maxlength: 17 });
+    const save = el('button', {
+      class: 'act', text: 'Salva',
+      onclick: async () => {
+        state.user = { plate: Core.normalizePlate(plateIn.value), vin: vinIn.value.toUpperCase().replace(/[^A-Z0-9]/g, '') };
+        await chrome.storage.local.set({ [storageKeys(state.vehicle.id).user]: state.user });
+        if (state.user.vin && state.user.vin.length === 17) await decodeVin(state.user.vin, true);
+        render();
+      },
+    });
+    return el('section', {}, [
+      el('h2', { text: 'Targa e telaio' }),
+      el('div', { class: 'row' }, [plateIn]),
+      el('div', { class: 'row' }, [vinIn, save]),
+      el('div', { class: 'note', text: 'Se non sono nell\'annuncio chiedile al venditore. Restano salvate solo nel tuo browser.' }),
+    ]);
+  }
+
+  function linkRow(title, sub, btnText, onclick, disabled) {
+    return el('div', { class: 'link' }, [
+      el('div', {}, [title, el('small', { text: sub })]),
+      el('button', { class: 'act sec', text: btnText, onclick, disabled: !!disabled }),
+    ]);
+  }
+
+  function renderExternal(v) {
+    const plate = currentPlate(v);
+    const vin = currentVin(v);
+    const S = Src.SOURCES;
+    const recallPage = Src.recallPageFor(v.make);
+    const items = [];
+
+    items.push(linkRow('Km alle revisioni (Motorizzazione)', plate ? 'Precompila targa e tipo veicolo, tu inserisci il captcha. I km vengono letti e confrontati in automatico.' : 'Serve la targa.',
+      'Verifica km', async () => {
+        const r = await send({ type: 'openPrefill', service: 'revisioni', plate, listingId: v.id, vehicleType: 'AUTOVEICOLO' });
+        if (!r.ok) toast('Errore: ' + r.error);
+      }, !plate));
+    items.push(linkRow('Veicolo rubato? (Polizia)', plate || vin ? 'Precompila targa/telaio, tu inserisci il captcha.' : 'Serve targa o telaio.',
+      'Verifica furto', async () => {
+        const r = await send({ type: 'openPrefill', service: 'rubati', plate, vin, listingId: v.id });
+        if (!r.ok) toast('Errore: ' + r.error);
+      }, !plate && !vin));
+    items.push(linkRow('Assicurazione RCA attiva', plate ? 'Copia la targa e apre il servizio.' : 'Serve la targa.', 'Apri', () => copyAndOpen(plate, S.rca.url, 'La targa'), !plate));
+    items.push(linkRow('Classe ambientale ufficiale', 'Confrontala con "' + (v.euroClass || '?') + '" dell\'annuncio.', 'Apri', () => copyAndOpen(plate, S.classeAmbientale.url, 'La targa'), !plate));
+    if (recallPage) {
+      items.push(linkRow('Richiami ' + v.make + ' (sito ufficiale)', vin ? 'Copia il VIN e apre la verifica del costruttore.' : 'Serve il VIN.', 'Apri', () => copyAndOpen(vin, recallPage, 'Il VIN'), false));
+    }
+    items.push(linkRow('Richiami UNRAE', 'Ricerca per telaio, varie marche.', 'Apri', () => copyAndOpen(vin, S.unrae.url, 'Il VIN')));
+    items.push(linkRow('Richiami per modello (KBA, Germania)', 'Cerca "' + [v.make, v.modelGroup || v.model].filter(Boolean).join(' ') + '".', 'Apri', () => copyAndOpen([v.make, v.modelGroup || v.model].filter(Boolean).join(' '), S.kba.url, 'Il modello')));
+    items.push(linkRow('Allerte UE (Safety Gate)', 'Categoria "Motor vehicles", marca ' + (v.make || '?') + '.', 'Apri', () => copyAndOpen([v.make, v.modelGroup || v.model].filter(Boolean).join(' '), S.safetyGate.url, 'Il modello')));
+    items.push(linkRow('Decodifica VIN (NHTSA, USA)', vin ? 'Automatica: confronta marca/modello del telaio con l\'annuncio.' : 'Serve il VIN.', state.nhtsa && state.nhtsa.vin === vin ? 'Rifai' : 'Decodifica', () => decodeVin(vin, true), !vin));
+    for (const p of v.partners) {
+      items.push(linkRow('Report ' + p.name + ' offerto dall\'annuncio', 'Link fornito da AutoScout24: verifica tu cosa è gratuito.', 'Apri', () => openUrl(p.url)));
+    }
+    if (v.carpassMileageUrl) items.push(linkRow('Car-Pass (Belgio)', 'Storico km ufficiale belga.', 'Apri', () => openUrl(v.carpassMileageUrl)));
+
+    // Inserimento manuale ultima revisione
+    const dIn = el('input', { class: 'lc', type: 'date' });
+    const kIn = el('input', { class: 'lc', type: 'number', placeholder: 'km ultima revisione', min: 0 });
+    const addBtn = el('button', {
+      class: 'act', text: 'Confronta',
+      onclick: async () => {
+        const km = Core.toInt(kIn.value);
+        if (!dIn.value || km == null) { toast('Inserisci data e km.'); return; }
+        const prev = (state.revisioni && state.revisioni.records) || [];
+        state.revisioni = { plate: plate || '', records: prev.concat([{ date: dIn.value, km, esito: null }]), ts: Date.now(), source: 'manuale' };
+        await chrome.storage.local.set({ [storageKeys(v.id).revisioni]: state.revisioni });
+        render();
+      },
+    });
+    const clearBtn = state.revisioni ? el('button', {
+      class: 'act sec', text: 'Azzera revisioni',
+      onclick: async () => { state.revisioni = null; await chrome.storage.local.remove(storageKeys(v.id).revisioni); render(); },
+    }) : null;
+
+    return el('section', {}, [
+      el('h2', { text: 'Verifiche gratuite' }),
+      el('div', { class: 'links' }, items),
+      el('h2', { text: 'Hai già i km di una revisione o di un tagliando?', style: 'margin-top:12px' }),
+      el('div', { class: 'row' }, [dIn, kIn, addBtn]),
+      clearBtn,
+    ]);
+  }
+
+  function renderLimits() {
+    return el('section', {}, [
+      el('h2', { text: 'Cosa non si può verificare gratis' }),
+      el('ul', { class: 'limits' }, Src.LIMITS.map((t) => el('li', { text: t }))),
+      el('div', { class: 'note', text: 'Scarner dà indizi, non certezze: prima di comprare fai vedere l\'auto da un meccanico di fiducia.' }),
+    ]);
+  }
+
+  let fab, panel;
+
+  function render() {
+    shadow.querySelectorAll('.fab, .panel').forEach((n) => n.remove());
+    if (!state.vehicle) return;
+    const { v, checks } = computeChecks();
+    const worst = checks.some((c) => c.status === 'alert') ? '#dc2626' : checks.some((c) => c.status === 'warn') ? '#f59e0b' : '#16a34a';
+    fab = el('button', { class: 'fab', title: 'Scarner: verifica auto', onclick: () => { state.open = !state.open; render(); } }, [
+      el('span', { class: 'dot', style: 'background:' + worst }), 'Scarner',
+    ]);
+    shadow.appendChild(fab);
+    if (!state.open) return;
+    panel = el('div', { class: 'panel' }, [
+      el('header', {}, [
+        el('h1', {}, ['Scarner', el('small', { text: v.title || '' })]),
+        el('button', { text: '×', title: 'Chiudi', onclick: () => { state.open = false; render(); } }),
+      ]),
+      el('section', {}, [renderSummary(checks)]),
+      renderChecks(checks),
+      renderIdInputs(v),
+      renderExternal(v),
+      renderData(v),
+      renderLimits(),
+    ]);
+    shadow.appendChild(panel);
+  }
+
+  async function decodeVin(vin, force) {
+    if (!vin || vin.length !== 17) return;
+    if (!force && state.nhtsa && state.nhtsa.vin === vin) return;
+    const r = await send({ type: 'decodeVin', vin });
+    if (!r.ok) { toast('NHTSA non raggiungibile: ' + r.error); return; }
+    state.nhtsa = { vin, result: r.data, ts: Date.now() };
+    await chrome.storage.local.set({ [storageKeys(state.vehicle.id).nhtsa]: state.nhtsa });
+    render();
+  }
+
+  // -------------------------------------------------------------------------
+  // Avvio e gestione navigazione SPA
+  // -------------------------------------------------------------------------
+
+  async function init() {
+    if (state.url === location.href) return;
+    state.url = location.href;
+    if (!listingIdFromUrl(location.href)) { state.vehicle = null; render(); return; }
+    const v = await loadVehicle();
+    state.vehicle = v;
+    if (!v) { render(); return; }
+    await loadStored(v.id);
+    if (!document.getElementById('scarner-root')) document.documentElement.appendChild(host);
+    render();
+    const vin = currentVin(effectiveVehicle());
+    if (vin && vin.length === 17 && Core.analyzeVin(vin).valid) decodeVin(vin, false);
+  }
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !state.vehicle) return;
+    const k = storageKeys(state.vehicle.id);
+    if (changes[k.revisioni]) {
+      state.revisioni = changes[k.revisioni].newValue || null;
+      state.open = true;
+      render();
+    }
+  });
+
+  init();
+  setInterval(init, 1000);
+})();
