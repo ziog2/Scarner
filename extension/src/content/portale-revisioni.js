@@ -42,7 +42,7 @@
     return v ? v.value.trim().toUpperCase() : '';
   }
 
-  // Il menu è un componente React: bisogna prima aprirlo e poi cliccare l'opzione.
+  // Il menu è un componente React: bisogna prima aprirlo e poi premere sull'opzione.
   async function selectVehicleType(type) {
     for (let i = 0; i < 3 && vehicleTypeValue() !== type; i++) {
       const sel = document.getElementById('Select') || document.querySelector('.SelectComponent__select');
@@ -51,7 +51,8 @@
       await sleep(200);
       const li = [...document.querySelectorAll('.SelectComponent__select__optionsUl-li')]
         .find((o) => o.textContent.trim().toUpperCase() === type);
-      if (li) li.click();
+      // L'opzione reagisce a mousedown (non a click).
+      if (li) li.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
       await sleep(200);
     }
     return vehicleTypeValue() === type;
