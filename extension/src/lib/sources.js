@@ -50,7 +50,7 @@
     },
     kba: {
       name: 'KBA (Germania) – Banca dati richiami',
-      url: 'https://www.kba.de/DE/Themen/Marktueberwachung/Rueckrufe/rueckrufe_node.html',
+      url: 'https://www.kba-online.de/rrdb/buerger/',
       needs: 'marca/modello',
       covers: 'Richiami registrati dall\'autorità tedesca, per modello (non per telaio).',
     },

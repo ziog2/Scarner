@@ -12,7 +12,7 @@ Ricerca fatta a dicembre 2026. Tutte le fonti sotto sono gratuite e consultabili
 | Copertura RCA | [Portale dell'Automobilista – Verifica RCA](https://www.ilportaledellautomobilista.it/web/portale-automobilista/ext/verifica-copertura-rc) | Targa | Copia la targa e apre il servizio |
 | Classe ambientale | [Portale dell'Automobilista](https://www.ilportaledellautomobilista.it/web/portale-automobilista/ext/verifica-classe-ambientale-veicolo) | Targa | Copia la targa e apre il servizio |
 | Richiami per telaio | Pagine ufficiali dei costruttori (elenco del [MIT](https://www.mit.gov.it/documentazione/campagne-di-richiamo-airbag-takata-verifica-ora-se-il-tuo-veicolo-e-coinvolto)) e [UNRAE](https://richiami.unraeservizi.com/) | VIN | Copia il VIN e apre la pagina della marca |
-| Richiami per modello | [KBA](https://www.kba.de/DE/Themen/Marktueberwachung/Rueckrufe/rueckrufe_node.html), [EU Safety Gate](https://ec.europa.eu/safety-gate-alerts/screen/webReport) | Marca/modello | Link |
+| Richiami per modello | [KBA](https://www.kba-online.de/rrdb/buerger/), [EU Safety Gate](https://ec.europa.eu/safety-gate-alerts/screen/webReport) | Marca/modello | Link |
 | Decodifica VIN | [NHTSA vPIC](https://vpic.nhtsa.dot.gov/api/) (API pubblica, nessuna chiave) | VIN | Automatico |
 | Validità VIN | Calcolo locale (ISO 3779: WMI, anno modello, cifra di controllo) | VIN | Automatico |
 | Anno della targa italiana | Stima locale dalla sequenza alfabetica delle targhe | Targa | Automatico, solo indicativo |
