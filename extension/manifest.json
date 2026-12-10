@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Scarner – verifica auto usate",
   "short_name": "Scarner",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Analizza gli annunci AutoScout24 e verifica gratis km, richiami, furto e incongruenze usando fonti pubbliche.",
   "icons": {
     "16": "icons/icon16.png",
@@ -17,8 +17,14 @@
   "background": {
     "service_worker": "src/background.js"
   },
-  "permissions": ["storage"],
-  "host_permissions": ["https://vpic.nhtsa.dot.gov/*"],
+  "permissions": [
+    "storage",
+    "offscreen"
+  ],
+  "host_permissions": [
+    "https://vpic.nhtsa.dot.gov/*",
+    "https://prod.pictures.autoscout24.net/*"
+  ],
   "content_scripts": [
     {
       "matches": [
@@ -32,18 +38,34 @@
         "https://www.autoscout24.lu/*",
         "https://www.autoscout24.com/*"
       ],
-      "js": ["src/lib/core.js", "src/lib/sources.js", "src/content/autoscout.js"],
+      "js": [
+        "src/lib/core.js",
+        "src/lib/sources.js",
+        "src/content/autoscout.js"
+      ],
       "run_at": "document_idle"
     },
     {
-      "matches": ["https://www.ilportaledellautomobilista.it/interrogazionistoricorevisioni/*"],
-      "js": ["src/lib/core.js", "src/content/portale-revisioni.js"],
+      "matches": [
+        "https://www.ilportaledellautomobilista.it/interrogazionistoricorevisioni/*"
+      ],
+      "js": [
+        "src/lib/core.js",
+        "src/content/portale-revisioni.js"
+      ],
       "run_at": "document_idle"
     },
     {
-      "matches": ["https://crimnet.dcpc.interno.gov.it/crimnet/*"],
-      "js": ["src/content/crimnet.js"],
+      "matches": [
+        "https://crimnet.dcpc.interno.gov.it/crimnet/*"
+      ],
+      "js": [
+        "src/content/crimnet.js"
+      ],
       "run_at": "document_idle"
     }
-  ]
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  }
 }

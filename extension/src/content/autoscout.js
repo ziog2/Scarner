@@ -19,6 +19,7 @@
     revisioni: null,
     nhtsa: null,
     open: false,
+    ocr: { running: false, done: 0, total: 0, candidates: null, error: null },
   };
 
   // -------------------------------------------------------------------------
@@ -63,6 +64,18 @@
     state.user = data[k.user] || { plate: '', vin: '' };
     state.revisioni = data[k.revisioni] || null;
     state.nhtsa = data[k.nhtsa] || null;
+    await loadRevisioniByPlate();
+  }
+
+  // Le revisioni lette sul portale sono salvate anche per targa: le recuperiamo da lì
+  // quando la pagina del portale è stata aperta a mano o in un altro momento.
+  async function loadRevisioniByPlate() {
+    const plate = currentPlate(effectiveVehicle());
+    if (!plate) return;
+    if (state.revisioni && state.revisioni.plate === plate) return;
+    const key = 'revisioni-plate:' + plate;
+    const rec = (await chrome.storage.local.get(key))[key];
+    if (rec) state.revisioni = rec;
   }
 
   function effectiveVehicle() {
@@ -127,6 +140,11 @@
     .link div { flex:1; } .link small { color:#6b7280; display:block; }
     ul.limits { margin:0; padding-left:18px; color:#4b5563; } ul.limits li { margin-bottom:4px; }
     .note { color:#6b7280; font-size:12px; }
+    .lights { display:flex; gap:10px; flex-wrap:wrap; margin-top:8px; }
+    .light { display:flex; align-items:center; gap:5px; font-size:12px; color:#374151; }
+    .light i { width:12px; height:12px; border-radius:50%; display:inline-block; }
+    .l-green { background:#16a34a; } .l-yellow { background:#f59e0b; } .l-red { background:#dc2626; } .l-grey { background:#9ca3af; }
+    .cands { display:flex; flex-direction:column; gap:4px; margin-top:6px; }
     .toast { position:fixed; right:16px; bottom:120px; background:#111827; color:#fff; padding:8px 12px; border-radius:8px; font-size:12px; }
   `;
   shadow.appendChild(style);
@@ -182,11 +200,19 @@
     return { v, checks };
   }
 
+  const LIGHT_LABEL = { km: 'Km', sinistri: 'Sinistri', identita: 'Identità', richiami: 'Richiami', prezzo: 'Prezzo' };
+  const LIGHT_TITLE = { green: 'verificato', yellow: 'da verificare / attenzione', red: 'problema', grey: 'nessun dato' };
+
   function renderSummary(checks) {
     const counts = {};
     for (const c of checks) counts[c.status] = (counts[c.status] || 0) + 1;
-    return el('div', { class: 'summary' }, ['alert', 'warn', 'ok', 'info', 'todo'].filter((s) => counts[s]).map((s) =>
-      el('span', { class: 'pill s-' + s, text: counts[s] + ' ' + LABEL[s] })));
+    const lights = Core.categoryLights(checks);
+    return el('div', {}, [
+      el('div', { class: 'lights' }, Object.keys(LIGHT_LABEL).filter((k) => lights[k]).map((k) =>
+        el('span', { class: 'light', title: LIGHT_TITLE[lights[k]] }, [el('i', { class: 'l-' + lights[k] }), LIGHT_LABEL[k]]))),
+      el('div', { class: 'summary', style: 'margin-top:8px' }, ['alert', 'warn', 'ok', 'info', 'todo'].filter((s) => counts[s]).map((s) =>
+        el('span', { class: 'pill s-' + s, text: counts[s] + ' ' + LABEL[s] }))),
+    ]);
   }
 
   function renderChecks(checks) {
@@ -233,6 +259,7 @@
         state.user = { plate: Core.normalizePlate(plateIn.value), vin: vinIn.value.toUpperCase().replace(/[^A-Z0-9]/g, '') };
         await chrome.storage.local.set({ [storageKeys(state.vehicle.id).user]: state.user });
         if (state.user.vin && state.user.vin.length === 17) await decodeVin(state.user.vin, true);
+        await loadRevisioniByPlate();
         render();
       },
     });
@@ -241,8 +268,67 @@
       el('div', { class: 'row' }, [plateIn]),
       el('div', { class: 'row' }, [vinIn, save]),
       el('div', { class: 'note', text: 'Se non sono nell\'annuncio chiedile al venditore. Restano salvate solo nel tuo browser.' }),
+      renderOcr(v),
     ]);
   }
+
+  function renderOcr(v) {
+    const o = state.ocr;
+    const box = el('div', { style: 'margin-top:10px' });
+    if (!v.images || !v.images.length) return box;
+    const n = Math.min(v.images.length, 10);
+    box.appendChild(el('div', { class: 'row' }, [
+      el('button', {
+        class: 'act sec', disabled: o.running,
+        text: o.running ? 'Analisi foto ' + o.done + '/' + o.total + '…' : 'Cerca la targa nelle foto (' + n + ')',
+        onclick: runOcr,
+      }),
+    ]));
+    if (o.error) box.appendChild(el('div', { class: 'note', text: 'Errore OCR: ' + o.error }));
+    if (o.candidates) {
+      if (!o.candidates.length) {
+        box.appendChild(el('div', { class: 'note', text: 'Nessuna targa leggibile nelle foto (spesso è coperta o sfocata dal venditore).' }));
+      } else {
+        box.appendChild(el('div', { class: 'cands' }, o.candidates.slice(0, 4).map((c) => el('div', { class: 'link' }, [
+          el('div', {}, [c.plate, el('small', {
+            text: 'letta in ' + c.images.length + (c.images.length === 1 ? ' foto' : ' foto diverse') +
+              (c.bestFixes ? ', ' + c.bestFixes + ' caratteri corretti: controlla sulla foto' : ''),
+          })]),
+          el('button', {
+            class: 'act', text: 'Usa',
+            onclick: async () => {
+              state.user = Object.assign({}, state.user, { plate: c.plate });
+              await chrome.storage.local.set({ [storageKeys(state.vehicle.id).user]: state.user });
+              await loadRevisioniByPlate();
+              render();
+            },
+          }),
+        ]))));
+        box.appendChild(el('div', { class: 'note', text: 'Lettura automatica (OCR) eseguita nel tuo browser: può sbagliare, confrontala sempre con la foto.' }));
+      }
+    }
+    return box;
+  }
+
+  async function runOcr() {
+    const v = state.vehicle;
+    state.ocr = { running: true, done: 0, total: Math.min(v.images.length, 10), candidates: null, error: null };
+    render();
+    const r = await send({ type: 'ocrPlates', images: v.images });
+    state.ocr = Object.assign(state.ocr, { running: false });
+    if (r.ok && r.data.analyzed && r.data.errors.length === r.data.analyzed) state.ocr.error = 'impossibile scaricare le foto (' + r.data.errors[0].error + ')';
+    else if (r.ok) { state.ocr.candidates = r.data.candidates; console.debug('[Scarner] testo OCR', r.data.texts); }
+    else state.ocr.error = r.error || 'sconosciuto';
+    render();
+  }
+
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg && msg.type === 'ocrProgress' && state.ocr.running) {
+      state.ocr.done = msg.done;
+      state.ocr.total = msg.total;
+      render();
+    }
+  });
 
   function linkRow(title, sub, btnText, onclick, disabled) {
     return el('div', { class: 'link' }, [
@@ -376,11 +462,21 @@
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !state.vehicle) return;
     const k = storageKeys(state.vehicle.id);
-    if (changes[k.revisioni]) {
-      state.revisioni = changes[k.revisioni].newValue || null;
+    const plate = currentPlate(effectiveVehicle());
+    const byPlate = plate && changes['revisioni-plate:' + plate];
+    const change = changes[k.revisioni] || byPlate;
+    if (change && change.newValue) {
+      state.revisioni = change.newValue;
       state.open = true;
       render();
     }
+  });
+
+  // Quando si torna sulla scheda dell'annuncio, ricarica i dati salvati (revisioni lette nel frattempo).
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState !== 'visible' || !state.vehicle) return;
+    await loadStored(state.vehicle.id);
+    render();
   });
 
   init();

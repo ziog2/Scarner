@@ -143,3 +143,37 @@ test('decodifica NHTSA confrontata con la marca', () => {
   assert.equal(Core.compareVinDecode(v, { Make: 'BMW', Model: 'X1', ModelYear: '2016', ErrorCode: '0' })[0].status, 'ok');
   assert.equal(Core.compareVinDecode(v, { Make: 'FIAT', ErrorCode: '0' })[0].status, 'warn');
 });
+
+test('parse tabella reale del Portale (react-table, km formattati en-US)', () => {
+  const rows = [
+    ['Data revisione', 'Esito revisione', 'Km rilevati dall’operatore', 'Targa alla revisione', ''],
+    ['12/05/2021', 'REGOLARE', '120.345', 'FK123AB', ''],
+    ['10/05/2019', 'REGOLARE', '80.001', 'FK123AB', ''],
+    ['02/02/2023', 'RIPETERE', '1,034.500', 'FK123AB', ''],
+  ];
+  assert.deepEqual(Core.parseRevisioniRows(rows).map((r) => r.km), [120345, 80001, 1034500]);
+});
+
+test('semaforo km: giallo finché non ci sono le revisioni, verde se coerenti, rosso se no', () => {
+  const v = Core.extractFromNextData(fixture);
+  assert.equal(Core.categoryLights(Core.analyze(v, { now: NOW })).km, 'yellow');
+  const ok = Core.analyze(v, { now: NOW, revisioni: { plate: 'FK123AB', records: [{ date: '2020-11-01', km: 60000 }, { date: '2022-11-03', km: 95000 }] } });
+  assert.equal(Core.categoryLights(ok).km, 'green');
+  const bad = Core.analyze(v, { now: NOW, revisioni: { plate: 'FK123AB', records: [{ date: '2024-11-01', km: 150000 }] } });
+  assert.equal(Core.categoryLights(bad).km, 'red');
+});
+
+test('OCR: targhe con confusioni tipiche e scarto del rumore', () => {
+  assert.equal(Core.plateCandidatesFromOcr('I FK 123AB')[0].plate, 'FK123AB');
+  assert.equal(Core.plateCandidatesFromOcr('EB8O4ZK')[0].plate, 'EB804ZK');
+  assert.equal(Core.plateCandidatesFromOcr('GA 1Z3 8C')[0].plate, 'GA123BC');
+  assert.deepEqual(Core.plateCandidatesFromOcr('CONCESSIONARIA ROSSI 0347 123456'), []);
+  const ranked = Core.rankPlateCandidates([[{ plate: 'FK123AB', fixes: 1 }], [{ plate: 'FK123AB', fixes: 0 }, { plate: 'EB804ZK', fixes: 0 }]]);
+  assert.equal(ranked[0].plate, 'FK123AB');
+});
+
+test('estrae le foto dell\'annuncio', () => {
+  const f = JSON.parse(JSON.stringify(fixture));
+  f.props.pageProps.listingDetails.images = ['https://prod.pictures.autoscout24.net/a.jpg/1280x960.webp'];
+  assert.equal(Core.extractFromNextData(f).images.length, 1);
+});

@@ -187,6 +187,67 @@
     return Math.round(start + frac * (next - start));
   }
 
+  // Correzioni tipiche dell'OCR: nelle posizioni delle lettere un numero è quasi sempre una lettera
+  // confusa e viceversa. Le targhe italiane non usano I, O, Q, U.
+  const OCR_TO_LETTER = { '0': 'D', O: 'D', Q: 'D', '1': 'L', '2': 'Z', '4': 'A', '5': 'S', '6': 'G', '7': 'T', '8': 'B', U: 'V' };
+  const OCR_TO_DIGIT = { O: '0', Q: '0', D: '0', U: '0', I: '1', L: '1', J: '1', T: '7', Z: '2', S: '5', B: '8', G: '6', A: '4' };
+  const PLATE_LETTER_OK = /[A-HJ-NPR-Z]/;
+
+  function fixPlateWindow(win) {
+    let fixes = 0;
+    let out = '';
+    for (let i = 0; i < 7; i++) {
+      const c = win[i];
+      const wantLetter = i < 2 || i > 4;
+      if (wantLetter) {
+        if (PLATE_LETTER_OK.test(c)) out += c;
+        else if (OCR_TO_LETTER[c]) { out += OCR_TO_LETTER[c]; fixes++; } else return null;
+      } else if (/\d/.test(c)) out += c;
+      else if (OCR_TO_DIGIT[c]) { out += OCR_TO_DIGIT[c]; fixes++; } else return null;
+    }
+    return { plate: out, fixes };
+  }
+
+  /**
+   * Cerca targhe italiane nel testo prodotto dall'OCR di una foto, correggendo le confusioni
+   * più comuni (0/D, 8/B, 5/S...). Restituisce i candidati con il numero di correzioni fatte.
+   */
+  function plateCandidatesFromOcr(text) {
+    const found = new Map();
+    for (const line of String(text || '').toUpperCase().split(/\n+/)) {
+      const tokens = line.split(/[^A-Z0-9]+/).filter(Boolean);
+      // La banda blu europea a sinistra viene spesso letta come "I" isolata: la togliamo.
+      for (let t = 0; t < tokens.length; t++) {
+        const joined = tokens.slice(t, t + 3).join('');
+        for (const start of [0, 1]) {
+          const win = joined.slice(start, start + 7);
+          if (win.length < 7) continue;
+          const r = fixPlateWindow(win);
+          if (!r || r.fixes > 2) continue;
+          const prev = found.get(r.plate);
+          if (!prev || prev.fixes > r.fixes) found.set(r.plate, { plate: r.plate, fixes: r.fixes, raw: win });
+        }
+      }
+    }
+    return [...found.values()].filter((c) => isItalianPlate(c.plate)).sort((a, b) => a.fixes - b.fixes);
+  }
+
+  /** Unisce i candidati trovati in più foto: una targa letta in più immagini è più affidabile. */
+  function rankPlateCandidates(perImage) {
+    const agg = new Map();
+    perImage.forEach((cands, idx) => {
+      for (const c of cands) {
+        const a = agg.get(c.plate) || { plate: c.plate, images: [], bestFixes: 9 };
+        if (!a.images.includes(idx)) a.images.push(idx);
+        a.bestFixes = Math.min(a.bestFixes, c.fixes);
+        agg.set(c.plate, a);
+      }
+    });
+    return [...agg.values()]
+      .map((a) => Object.assign(a, { score: a.images.length * 2 - a.bestFixes }))
+      .sort((a, b) => b.score - a.score);
+  }
+
   // ---------------------------------------------------------------------------
   // Estrazione dati da AutoScout24 (__NEXT_DATA__)
   // ---------------------------------------------------------------------------
@@ -266,6 +327,7 @@
       createdAt: ld.createdTimestampWithOffset || null,
       carpassMileageUrl: v.carpassMileageUrl || null,
       partners: partner,
+      images: (ld.images || []).map((im) => (typeof im === 'string' ? im : im && (im.url || im.src))).filter(Boolean),
       description,
       text,
     };
@@ -589,10 +651,29 @@
     return [].concat(
       analyzeIdentity(v, now),
       analyzeMileage(v, now),
-      analyzeRevisioni(v, opts.revisioni),
+      opts.revisioni ? analyzeRevisioni(v, opts.revisioni) : [check('km', 'todo', 'Km non ancora verificati',
+        'Il semaforo dei km diventa verde solo dopo il confronto con lo storico revisioni: inserisci la targa e premi "Verifica km".')],
       analyzeDamage(v),
       analyzeListing(v, now)
     );
+  }
+
+  /**
+   * Semaforo per categoria: rosso se c'è un allarme, giallo se c'è un'attenzione o qualcosa
+   * ancora da verificare, verde solo se ci sono controlli superati e nulla di aperto.
+   */
+  function categoryLights(checks) {
+    const out = {};
+    for (const c of checks) {
+      const cur = out[c.category] || { alert: 0, warn: 0, todo: 0, ok: 0, info: 0 };
+      cur[c.status] = (cur[c.status] || 0) + 1;
+      out[c.category] = cur;
+    }
+    const lights = {};
+    for (const [cat, n] of Object.entries(out)) {
+      lights[cat] = n.alert ? 'red' : (n.warn || n.todo) ? 'yellow' : n.ok ? 'green' : 'grey';
+    }
+    return lights;
   }
 
   /** Confronta la decodifica NHTSA vPIC con l'annuncio. */
@@ -621,7 +702,7 @@
     extractFromNextData, findDamageKeywords, findKmInText, findYearsInText,
     parseRevisioniRows, parseRevisioniText,
     analyze, analyzeMileage, analyzeRevisioni, analyzeDamage, analyzeIdentity, analyzeListing,
-    compareVinDecode,
+    compareVinDecode, categoryLights, plateCandidatesFromOcr, rankPlateCandidates,
   };
 
   root.ScarnerCore = api;
