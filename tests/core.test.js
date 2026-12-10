@@ -177,3 +177,15 @@ test('estrae le foto dell\'annuncio', () => {
   f.props.pageProps.listingDetails.images = ['https://prod.pictures.autoscout24.net/a.jpg/1280x960.webp'];
   assert.equal(Core.extractFromNextData(f).images.length, 1);
 });
+
+test('rilevamento riquadro targa su immagine sintetica', () => {
+  const D = require('../extension/src/lib/plate-detect.js');
+  const W = 320, H = 240;
+  const g = new Uint8ClampedArray(W * H).fill(90);
+  // targa chiara 100x22 con "caratteri" scuri
+  for (let y = 150; y < 172; y++) for (let x = 110; x < 210; x++) g[y * W + x] = 240;
+  for (let k = 0; k < 7; k++) for (let y = 155; y < 167; y++) for (let x = 118 + k * 13; x < 124 + k * 13; x++) g[y * W + x] = 20;
+  const r = D.findPlateRegions(g, W, H);
+  assert.ok(r.length >= 1);
+  assert.ok(Math.abs(r[0].x - 110) <= 2 && Math.abs(r[0].y - 150) <= 2, JSON.stringify(r[0]));
+});

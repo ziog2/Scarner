@@ -15,10 +15,17 @@ Non è un report tipo carVertical: quelle aziende comprano dati da officine, ass
 - Confronta il prezzo con la mediana AutoScout24 (molto sotto = danni nascosti o truffa).
 - Se trova targa o telaio nel testo: valida il VIN, ne ricava il costruttore e lo confronta con la marca, stima l'anno della targa italiana (possibile auto importata o reimmatricolata).
 - Con il VIN, decodifica gratis tramite l'API pubblica NHTSA vPIC.
+- Mostra un **semaforo per categoria** (Km, Sinistri, Identità, Richiami, Prezzo). Il semaforo dei km diventa verde solo dopo il confronto con lo storico revisioni.
+
+**Targa dalle foto (OCR)**
+
+- Il pulsante "Cerca la targa nelle foto" analizza fino a 10 foto dell'annuncio: individua i rettangoli chiari con le proporzioni di una targa e li legge con Tesseract.js, **tutto nel tuo browser** (nessun servizio esterno, nessun costo).
+- Propone le targhe trovate (con quante foto la confermano) e le usi con un clic. Va sempre controllata sulla foto: l'OCR può sbagliare.
+- Limite reale: i concessionari coprono quasi sempre la targa con il loro logo e molti privati la sfocano. In quei casi bisogna chiederla al venditore.
 
 **Semi-automatico (serve la targa, il captcha lo inserisci tu)**
 
-- **Km alle revisioni** dal Portale dell'Automobilista (dal 1° giugno 2018): Scarner apre il servizio, precompila targa e tipo veicolo, e quando compaiono i risultati legge date e km e li confronta con l'annuncio (km in calo tra revisioni o annuncio sotto l'ultima revisione = allarme).
+- **Km alle revisioni** dal Portale dell'Automobilista (dal 1° giugno 2018): Scarner apre il servizio, precompila targa e tipo veicolo, e quando compaiono i risultati legge date e km (anche su più pagine) e li confronta con l'annuncio (km in calo tra revisioni o annuncio sotto l'ultima revisione = allarme). Funziona anche se apri il Portale a mano: i km vengono salvati per targa.
 - **Veicolo rubato**: apre la ricerca della Polizia (Crimnet) con targa e telaio già inseriti.
 - **RCA attiva** e **classe ambientale**: copia la targa e apre il servizio.
 - **Richiami**: apre la pagina ufficiale del costruttore (copiando il VIN), la ricerca UNRAE, la banca dati KBA ed EU Safety Gate.
@@ -47,16 +54,19 @@ extension/
   src/content/autoscout.js   pannello sulla pagina dell'annuncio
   src/content/portale-revisioni.js  precompilazione e lettura km dal Portale dell'Automobilista
   src/content/crimnet.js     precompilazione ricerca veicoli rubati
+  src/lib/plate-detect.js    ricerca dei riquadri da targa nelle foto
+  src/offscreen/             OCR con Tesseract.js (documento offscreen)
+  vendor/tesseract/          Tesseract.js 7, core WASM e modello inglese (Apache 2.0)
   src/background.js          decodifica VIN (NHTSA) e apertura servizi
 tests/                       test con node:test
 ```
 
 ```
-npm test
+npm test           # test unitari
+npm run test:e2e   # estensione vera in Chromium con Playwright, pagine simulate
 ```
 
 ## Idee per le prossime versioni
 
-- Lettura della targa dalle foto dell'annuncio (OCR).
 - Supporto ad altri siti (Subito, Automobile.it, mobile.de).
 - Confronto con le offerte simili per individuare annunci duplicati o clonati.

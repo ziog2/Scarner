@@ -15,6 +15,7 @@ Ricerca fatta a dicembre 2026. Tutte le fonti sotto sono gratuite e consultabili
 | Richiami per modello | [KBA](https://www.kba-online.de/rrdb/buerger/), [EU Safety Gate](https://ec.europa.eu/safety-gate-alerts/screen/webReport) | Marca/modello | Link |
 | Decodifica VIN | [NHTSA vPIC](https://vpic.nhtsa.dot.gov/api/) (API pubblica, nessuna chiave) | VIN | Automatico |
 | Validità VIN | Calcolo locale (ISO 3779: WMI, anno modello, cifra di controllo) | VIN | Automatico |
+| Targa dalle foto | OCR locale (Tesseract.js) sulle foto dell'annuncio | – | Automatico su richiesta, da confermare |
 | Anno della targa italiana | Stima locale dalla sequenza alfabetica delle targhe | Targa | Automatico, solo indicativo |
 
 ## Non verificabile gratis
