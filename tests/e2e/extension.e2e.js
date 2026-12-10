@@ -31,13 +31,23 @@ function draw(){ const r=rows.slice(page*2,page*2+2);
 document.getElementById('go').onclick=draw;
 </script></body></html>`;
 
+const crimnetHtml = `<!DOCTYPE html><html><body><form name="modulo"><input id="targa"><input id="telaio"><input id="codice"><input type="button" id="bottone" value="Cerca"></form><div id="risultato"></div>
+<script>document.getElementById('bottone').onclick=()=>{document.getElementById('risultato').innerHTML='<p>Il veicolo targato '+document.getElementById('targa').value+' non risulta rubato o smarrito.</p>';};</script></body></html>`;
+const rcaPage = (step) => step === '3'
+  ? '<!DOCTYPE html><html><body><div id="content"><h2>Verifica copertura RCA</h2><p>Il veicolo risulta coperto da assicurazione. Compagnia: ESEMPIO SPA. Data scadenza copertura: 01/03/2027</p></div></body></html>'
+  : step === '2'
+    ? '<!DOCTYPE html><html><body><div id="content"><form method="get"><input type="hidden" name="step" value="3"><select id="tipoVeicolo" name="tipoVeicolo"><option value="">Selezionare</option><option value="A">Autoveicolo</option></select><input id="targa" name="targa"><input id="captcha" name="captcha"><input type="submit" name="ricercaCoperturaVeicolo" value="Ricerca"></form></div></body></html>'
+    : '<!DOCTYPE html><html><body><div id="content"><form method="get"><input type="hidden" name="step" value="2"><input type="submit" name="veicolo" value="Veicolo"></form></div></body></html>';
+
 (async () => {
   const ctx = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(require('os').tmpdir(), 'scarner-')), {
     channel: 'chromium', headless: true,
     args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`],
   });
   await ctx.route('https://www.autoscout24.it/**', (r) => r.fulfill({ contentType: 'text/html', body: listingHtml }));
-  await ctx.route('https://www.ilportaledellautomobilista.it/**', (r) => r.fulfill({ contentType: 'text/html', body: portaleHtml }));
+  await ctx.route('https://www.ilportaledellautomobilista.it/interrogazionistoricorevisioni/**', (r) => r.fulfill({ contentType: 'text/html', body: portaleHtml }));
+  await ctx.route('https://www.ilportaledellautomobilista.it/web/**', (r) => r.fulfill({ contentType: 'text/html', body: rcaPage(new URL(r.request().url()).searchParams.get('step')) }));
+  await ctx.route('https://crimnet.dcpc.interno.gov.it/**', (r) => r.fulfill({ contentType: 'text/html', body: crimnetHtml }));
   let [sw] = ctx.serviceWorkers(); if (!sw) sw = await ctx.waitForEvent('serviceworker');
   const page = await ctx.newPage();
   page.on('console', (m) => { if (m.type() === 'error' || m.text().includes('Scarner')) console.log('PAGE', m.type(), m.text()); });
@@ -68,7 +78,31 @@ document.getElementById('go').onclick=draw;
   await page.waitForTimeout(800);
   console.log('Semafori finali', await lights());
   console.log('Check km:', await page.evaluate(() => [...document.querySelector('#scarner-root').shadowRoot.querySelectorAll('.check b')].map((b) => b.textContent).filter((t) => /[Kk]m/.test(t))));
-    const assert = require('assert');
+    // Verifica furto: precompila, l'utente "cerca", l'esito torna nel pannello
+  const [crim] = await Promise.all([ctx.waitForEvent('page'), page.locator('#scarner-root button', { hasText: 'Verifica furto' }).click()]);
+  await crim.waitForSelector('#scarner-banner');
+  console.log('Crimnet precompilato:', await crim.inputValue('#targa'));
+  await crim.click('#bottone');
+  await crim.waitForFunction(() => /salvato/.test(document.getElementById('scarner-banner').textContent));
+  // Verifica RCA: due passaggi del Portale, poi risultato
+  const [rca] = await Promise.all([ctx.waitForEvent('page'), page.locator('#scarner-root .link', { hasText: 'Assicurazione RCA' }).locator('button', { hasText: 'Verifica' }).click()]);
+  await rca.waitForSelector('#captcha');
+  await rca.waitForSelector('#scarner-banner');
+  console.log('RCA precompilato:', await rca.inputValue('#targa'), await rca.inputValue('#tipoVeicolo'));
+  await rca.click('input[type=submit]');
+  await rca.waitForFunction(() => /salvato/.test(document.getElementById('scarner-banner')?.textContent || ''));
+  // Richiami: segnato a mano
+  await page.bringToFront();
+  await page.locator('#scarner-root .link', { hasText: 'Richiami BMW' }).locator('button[title^="Segna come verificato: tutto"]').click();
+  await page.waitForTimeout(500);
+  const pills = await page.evaluate(() => [...document.querySelector('#scarner-root').shadowRoot.querySelectorAll('.link')].map((l) => l.querySelector('.pill') && (l.querySelector('div').firstChild.textContent + ' = ' + l.querySelector('.pill').textContent)).filter(Boolean));
+  console.log('Esiti nel pannello:', pills);
+  const summary = await sw.evaluate(async () => { const all = await chrome.storage.local.get(null); return Object.entries(all).filter(([k]) => k.startsWith('summary:')).map(([, v]) => v)[0]; });
+  console.log('Riepilogo per il popup:', JSON.stringify({ lights: summary.lights, esiti: Object.fromEntries(Object.entries(summary.esiti).map(([k, v]) => [k, v.status])) }));
+  const assert = require('assert');
+  assert.equal(summary.esiti.rubati.status, 'ok');
+  assert.equal(summary.esiti.rca.status, 'ok');
+  assert.equal(summary.esiti.richiami.status, 'ok');
   assert.ok((await lights()).includes('Km:l-green'), 'il semaforo km deve essere verde');
   console.log('OK: flusso completo superato');
   await ctx.close();

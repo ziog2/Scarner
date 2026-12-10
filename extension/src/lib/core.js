@@ -658,6 +658,71 @@
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // Esiti delle verifiche esterne (lette dalle pagine dei servizi o segnate a mano)
+  // ---------------------------------------------------------------------------
+
+  /** Ricerca veicoli rubati (Crimnet): classifica il testo del risultato. */
+  function classifyRubati(text) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!t) return null;
+    if (/errore captcha|codice di controllo errato|chiamata fallita/i.test(t)) return null;
+    if (/non (risulta|risultano|è|e'|sono)[^.]{0,40}(rubat|smarrit|segnalat|denunciat|presente|presenti)|nessun[ao]?\s+(risultat|segnalazion|veicol)|esito negativo|non trovat/i.test(t)) {
+      return { status: 'ok', detail: t.slice(0, 200) };
+    }
+    if (/rubat|smarrit|furto|denuncia|segnalat/i.test(t)) return { status: 'alert', detail: t.slice(0, 200) };
+    return { status: 'unknown', detail: t.slice(0, 200) };
+  }
+
+  /** Verifica copertura RCA. */
+  function classifyRca(text) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!t) return null;
+    if (/captcha (errato|non valido)|codice (errato|non valido)/i.test(t)) return null;
+    if (/non (risulta|e'|è)[^.]{0,30}(copert|assicurat)|nessuna copertura|privo di copertura|scopert/i.test(t)) return { status: 'warn', detail: t.slice(0, 200) };
+    if (/risulta (copert|assicurat)|copertura[^.]{0,30}(attiva|valida|in corso)|compagnia|data scadenza|scadenza (della )?copertura/i.test(t)) return { status: 'ok', detail: t.slice(0, 200) };
+    return null;
+  }
+
+  /** Verifica classe ambientale: estrae "Euro N". */
+  function extractEuroClass(text) {
+    const m = String(text || '').match(/\beuro\s*([0-6])\s*([a-d](?:-?temp|-?final)?)?\b/i);
+    return m ? ('Euro ' + m[1] + (m[2] ? ' ' + m[2].toUpperCase() : '')).trim() : null;
+  }
+
+  const ESITO_TITLES = {
+    rubati: { ok: 'Non risulta rubata (Polizia)', alert: 'Segnalata come rubata o smarrita!', unknown: 'Ricerca furto: esito da leggere', category: 'documenti' },
+    rca: { ok: 'Assicurazione RCA attiva', warn: 'RCA non attiva', unknown: 'RCA: esito da leggere', category: 'documenti' },
+    classe: { category: 'documenti' },
+    richiami: { ok: 'Nessun richiamo aperto (verificato)', alert: 'Ci sono richiami aperti', unknown: 'Richiami: esito da leggere', category: 'richiami' },
+  };
+
+  /** Trasforma gli esiti salvati in controlli per il pannello. */
+  function esitiToChecks(v, esiti) {
+    const out = [];
+    esiti = esiti || {};
+    const when = (e) => (e.ts ? ' (' + fmtDate(new Date(e.ts)) + (e.source === 'manuale' ? ', segnato da te' : '') + ')' : '');
+    for (const key of ['rubati', 'rca', 'richiami']) {
+      const e = esiti[key];
+      const T = ESITO_TITLES[key];
+      if (!e) {
+        if (key === 'rubati') out.push(check('documenti', 'todo', 'Furto non ancora verificato', 'Usa "Verifica furto": dopo la ricerca l\'esito viene salvato qui.'));
+        if (key === 'rca') out.push(check('documenti', 'info', 'Assicurazione non verificata', 'Facoltativo: "Assicurazione RCA attiva".'));
+        continue;
+      }
+      const status = e.status === 'unknown' ? 'todo' : e.status;
+      out.push(check(T.category, status, (T[e.status] || T.unknown) + when(e), e.detail || ''));
+    }
+    const c = esiti.classe;
+    if (c && c.euro) {
+      const same = v.euroClass && normalizeMake(v.euroClass).slice(0, 5) === normalizeMake(c.euro).slice(0, 5);
+      out.push(check('documenti', v.euroClass && !same ? 'warn' : 'ok',
+        'Classe ambientale ufficiale: ' + c.euro + when(c),
+        v.euroClass ? (same ? 'Coincide con l\'annuncio.' : 'L\'annuncio dice ' + v.euroClass + ': chiedi spiegazioni (bollo e limiti di circolazione dipendono da questo).') : ''));
+    }
+    return out;
+  }
+
   /**
    * Semaforo per categoria: rosso se c'è un allarme, giallo se c'è un'attenzione o qualcosa
    * ancora da verificare, verde solo se ci sono controlli superati e nulla di aperto.
@@ -703,6 +768,7 @@
     parseRevisioniRows, parseRevisioniText,
     analyze, analyzeMileage, analyzeRevisioni, analyzeDamage, analyzeIdentity, analyzeListing,
     compareVinDecode, categoryLights, plateCandidatesFromOcr, rankPlateCandidates,
+    classifyRubati, classifyRca, extractEuroClass, esitiToChecks,
   };
 
   root.ScarnerCore = api;

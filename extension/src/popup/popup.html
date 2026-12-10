@@ -4,23 +4,26 @@
   <meta charset="utf-8">
   <title>Scarner</title>
   <style>
-    body { width: 300px; margin: 0; font: 13px/1.4 system-ui, sans-serif; color: #111827; }
+    body { width: 340px; margin: 0; font: 13px/1.4 system-ui, sans-serif; color: #111827; }
     header { background: #1f2937; color: #fff; padding: 12px 14px; font-weight: 700; font-size: 15px; }
+    header small { display: block; font-weight: 400; opacity: .75; }
     main { padding: 12px 14px; }
     ol { padding-left: 18px; margin: 8px 0; }
-    small { color: #6b7280; }
+    small, .note { color: #6b7280; }
+    .lights { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+    .light { display: flex; align-items: center; gap: 5px; }
+    .light i { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+    .l-green { background: #16a34a; } .l-yellow { background: #f59e0b; } .l-red { background: #dc2626; } .l-grey { background: #9ca3af; }
+    h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #6b7280; margin: 10px 0 4px; }
+    ul { margin: 0; padding-left: 0; list-style: none; }
+    li { padding: 3px 0; display: flex; gap: 6px; }
+    li b { flex: 0 0 auto; width: 16px; text-align: center; }
+    .s-alert { color: #b91c1c; } .s-warn { color: #b45309; } .s-ok { color: #15803d; } .s-todo { color: #374151; }
   </style>
 </head>
 <body>
-  <header>Scarner – verifica auto usate</header>
-  <main>
-    <p>Apri un annuncio su AutoScout24: in basso a destra compare il pulsante <b>Scarner</b>.</p>
-    <ol>
-      <li>I controlli sui dati dell'annuncio partono da soli.</li>
-      <li>Inserisci targa e telaio (se non ci sono, chiedili al venditore).</li>
-      <li>Usa "Verifica km": la targa viene precompilata sul Portale dell'Automobilista, tu scrivi solo il captcha.</li>
-    </ol>
-    <small>Gratis, nessun account. I dati restano nel tuo browser.</small>
-  </main>
+  <header>Scarner – verifica auto usate<small id="sub"></small></header>
+  <main id="main"></main>
+  <script src="popup.js"></script>
 </body>
 </html>

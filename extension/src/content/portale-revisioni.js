@@ -28,7 +28,7 @@
     if (!b) {
       b = document.createElement('div');
       b.id = 'scarner-banner';
-      b.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;padding:10px 16px;font:600 14px system-ui,sans-serif;color:#fff;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,.2)';
+      b.style.cssText = 'position:fixed;bottom:0;left:0;right:0;pointer-events:none;z-index:2147483647;padding:10px 16px;font:600 14px system-ui,sans-serif;color:#fff;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,.2)';
       document.documentElement.appendChild(b);
     }
     if (b.textContent === text) return; // evita cicli con il MutationObserver

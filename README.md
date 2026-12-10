@@ -26,9 +26,10 @@ Non è un report tipo carVertical: quelle aziende comprano dati da officine, ass
 **Semi-automatico (serve la targa, il captcha lo inserisci tu)**
 
 - **Km alle revisioni** dal Portale dell'Automobilista (dal 1° giugno 2018): Scarner apre il servizio, precompila targa e tipo veicolo, e quando compaiono i risultati legge date e km (anche su più pagine) e li confronta con l'annuncio (km in calo tra revisioni o annuncio sotto l'ultima revisione = allarme). Funziona anche se apri il Portale a mano: i km vengono salvati per targa.
-- **Veicolo rubato**: apre la ricerca della Polizia (Crimnet) con targa e telaio già inseriti.
-- **RCA attiva** e **classe ambientale**: copia la targa e apre il servizio.
-- **Richiami**: apre la pagina ufficiale del costruttore (copiando il VIN), la ricerca UNRAE, la banca dati KBA ed EU Safety Gate.
+- **Veicolo rubato**: apre la ricerca della Polizia (Crimnet) con targa e telaio già inseriti; l'esito viene letto e salvato.
+- **RCA attiva** e **classe ambientale**: precompila tipo veicolo e targa sul Portale; l'esito viene letto e salvato (la classe Euro ufficiale è confrontata con l'annuncio).
+- **Richiami**: apre la pagina ufficiale del costruttore (copiando il VIN), la ricerca UNRAE, la banca dati KBA ed EU Safety Gate. Il risultato lo segni tu con ✓ o ✗.
+- Tutti gli esiti restano salvati (per annuncio e per targa) e compaiono nel pannello e nel **popup** dell'icona Scarner.
 - Se l'annuncio offre un report partner (es. Carfax) o il Car-Pass belga, mostra il link.
 
 Il captcha **non viene aggirato**: è una scelta voluta, per restare nei termini d'uso dei servizi pubblici.

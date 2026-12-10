@@ -20,6 +20,7 @@
     nhtsa: null,
     open: false,
     ocr: { running: false, done: 0, total: 0, candidates: null, error: null },
+    esiti: {},
   };
 
   // -------------------------------------------------------------------------
@@ -55,16 +56,51 @@
   }
 
   function storageKeys(id) {
-    return { user: 'user:' + id, revisioni: 'revisioni:' + id, nhtsa: 'nhtsa:' + id };
+    return { user: 'user:' + id, revisioni: 'revisioni:' + id, nhtsa: 'nhtsa:' + id, esiti: 'esiti:' + id, summary: 'summary:' + id };
   }
 
   async function loadStored(id) {
     const k = storageKeys(id);
-    const data = await chrome.storage.local.get([k.user, k.revisioni, k.nhtsa]);
+    const data = await chrome.storage.local.get([k.user, k.revisioni, k.nhtsa, k.esiti]);
     state.user = data[k.user] || { plate: '', vin: '' };
     state.revisioni = data[k.revisioni] || null;
     state.nhtsa = data[k.nhtsa] || null;
+    state.esiti = data[k.esiti] || {};
     await loadRevisioniByPlate();
+    await loadEsitiByPlate();
+  }
+
+  // Esiti salvati per targa (verifiche fatte aprendo i servizi a mano): uniti a quelli dell'annuncio.
+  async function loadEsitiByPlate() {
+    const plate = currentPlate(effectiveVehicle());
+    if (!plate) return;
+    const key = 'esiti-plate:' + plate;
+    const byPlate = (await chrome.storage.local.get(key))[key] || {};
+    for (const [svc, e] of Object.entries(byPlate)) {
+      if (!state.esiti[svc] || (e.ts || 0) > (state.esiti[svc].ts || 0)) state.esiti[svc] = e;
+    }
+  }
+
+  async function setEsitoManuale(service, status) {
+    const v = state.vehicle;
+    const plate = currentPlate(effectiveVehicle());
+    const esito = { status, detail: 'Segnato a mano dopo la verifica sul sito ufficiale.' };
+    await send({ type: 'saveEsito', service, plate, listingId: v.id, esito, source: 'manuale' });
+    state.esiti[service] = Object.assign({ ts: Date.now(), source: 'manuale' }, esito);
+    render();
+  }
+
+  async function clearEsito(service) {
+    delete state.esiti[service];
+    await chrome.storage.local.set({ [storageKeys(state.vehicle.id).esiti]: state.esiti });
+    const plate = currentPlate(effectiveVehicle());
+    if (plate) {
+      const key = 'esiti-plate:' + plate;
+      const cur = (await chrome.storage.local.get(key))[key] || {};
+      delete cur[service];
+      await chrome.storage.local.set({ [key]: cur });
+    }
+    render();
   }
 
   // Le revisioni lette sul portale sono salvate anche per targa: le recuperiamo da lì
@@ -163,7 +199,7 @@
 
   const ICON = { alert: '!', warn: '?', ok: '✓', info: 'i', todo: '…' };
   const LABEL = { alert: 'allarmi', warn: 'attenzione', ok: 'ok', info: 'info', todo: 'da verificare' };
-  const CAT = { identita: 'Identità (targa / telaio)', km: 'Chilometri', sinistri: 'Sinistri e danni', richiami: 'Richiami', prezzo: 'Prezzo', annuncio: 'Annuncio e venditore' };
+  const CAT = { identita: 'Identità (targa / telaio)', km: 'Chilometri', documenti: 'Furto, assicurazione, classe ambientale', sinistri: 'Sinistri e danni', richiami: 'Richiami', prezzo: 'Prezzo', annuncio: 'Annuncio e venditore' };
 
   function toast(msg) {
     const t = el('div', { class: 'toast', text: msg });
@@ -189,9 +225,10 @@
     const v = effectiveVehicle();
     const checks = Core.analyze(v, { revisioni: state.revisioni });
     if (state.nhtsa && state.nhtsa.vin === currentVin(v)) checks.push(...Core.compareVinDecode(v, state.nhtsa.result));
-    // Richiami: sempre "da verificare" con link alla fonte ufficiale.
+    checks.push(...Core.esitiToChecks(v, state.esiti));
+    // Richiami: "da verificare" finché l'utente non segna l'esito della verifica ufficiale.
     const page = Src.recallPageFor(v.make);
-    checks.push({
+    if (!state.esiti.richiami) checks.push({
       category: 'richiami', status: 'todo',
       title: currentVin(v) ? 'Verifica i richiami con il telaio' : 'Serve il numero di telaio',
       detail: (page ? 'Usa il pulsante "Richiami ' + v.make + '" qui sotto: è la pagina ufficiale del costruttore. ' : 'Per ' + (v.make || 'questa marca') + ' prova la ricerca UNRAE o il concessionario ufficiale. ') +
@@ -200,7 +237,7 @@
     return { v, checks };
   }
 
-  const LIGHT_LABEL = { km: 'Km', sinistri: 'Sinistri', identita: 'Identità', richiami: 'Richiami', prezzo: 'Prezzo' };
+  const LIGHT_LABEL = { km: 'Km', sinistri: 'Sinistri', documenti: 'Furto/RCA', identita: 'Identità', richiami: 'Richiami', prezzo: 'Prezzo' };
   const LIGHT_TITLE = { green: 'verificato', yellow: 'da verificare / attenzione', red: 'problema', grey: 'nessun dato' };
 
   function renderSummary(checks) {
@@ -260,6 +297,7 @@
         await chrome.storage.local.set({ [storageKeys(state.vehicle.id).user]: state.user });
         if (state.user.vin && state.user.vin.length === 17) await decodeVin(state.user.vin, true);
         await loadRevisioniByPlate();
+        await loadEsitiByPlate();
         render();
       },
     });
@@ -300,6 +338,7 @@
               state.user = Object.assign({}, state.user, { plate: c.plate });
               await chrome.storage.local.set({ [storageKeys(state.vehicle.id).user]: state.user });
               await loadRevisioniByPlate();
+              await loadEsitiByPlate();
               render();
             },
           }),
@@ -330,11 +369,27 @@
     }
   });
 
-  function linkRow(title, sub, btnText, onclick, disabled) {
-    return el('div', { class: 'link' }, [
-      el('div', {}, [title, el('small', { text: sub })]),
-      el('button', { class: 'act sec', text: btnText, onclick, disabled: !!disabled }),
-    ]);
+  const ESITO_LABEL = { ok: '✓ OK', alert: '✗ problema', warn: '! attenzione', unknown: '? da leggere' };
+
+  function linkRow(title, sub, btnText, onclick, disabled, service) {
+    const e = service && state.esiti[service];
+    const children = [el('div', {}, [title, el('small', { text: sub })])];
+    const right = el('div', { style: 'display:flex;gap:4px;align-items:center;flex:0 0 auto' });
+    if (e) {
+      right.appendChild(el('span', {
+        class: 'pill s-' + (e.status === 'unknown' ? 'todo' : e.status),
+        text: (e.euro || ESITO_LABEL[e.status] || e.status),
+        title: 'Salvato il ' + Core.fmtDate(new Date(e.ts)) + ' – clic per cancellare',
+        style: 'cursor:pointer', onclick: () => clearEsito(service),
+      }));
+    } else if (service) {
+      // Esito da segnare a mano (per i siti da cui non si può leggere in automatico).
+      right.appendChild(el('button', { class: 'act sec', text: '✓', title: 'Segna come verificato: tutto ok', onclick: () => setEsitoManuale(service, 'ok') }));
+      right.appendChild(el('button', { class: 'act sec', text: '✗', title: 'Segna come verificato: c\'è un problema', onclick: () => setEsitoManuale(service, 'alert') }));
+    }
+    right.appendChild(el('button', { class: 'act sec', text: btnText, onclick, disabled: !!disabled }));
+    children.push(right);
+    return el('div', { class: 'link' }, children);
   }
 
   function renderExternal(v) {
@@ -353,13 +408,17 @@
       'Verifica furto', async () => {
         const r = await send({ type: 'openPrefill', service: 'rubati', plate, vin, listingId: v.id });
         if (!r.ok) toast('Errore: ' + r.error);
-      }, !plate && !vin));
-    items.push(linkRow('Assicurazione RCA attiva', plate ? 'Copia la targa e apre il servizio.' : 'Serve la targa.', 'Apri', () => copyAndOpen(plate, S.rca.url, 'La targa'), !plate));
-    items.push(linkRow('Classe ambientale ufficiale', 'Confrontala con "' + (v.euroClass || '?') + '" dell\'annuncio.', 'Apri', () => copyAndOpen(plate, S.classeAmbientale.url, 'La targa'), !plate));
+      }, !plate && !vin, 'rubati'));
+    const openSvc = (service) => async () => {
+      const r = await send({ type: 'openPrefill', service, plate, listingId: v.id });
+      if (!r.ok) toast('Errore: ' + r.error);
+    };
+    items.push(linkRow('Assicurazione RCA attiva', plate ? 'Precompila la targa, tu inserisci il captcha. Esito salvato in automatico.' : 'Serve la targa.', 'Verifica', openSvc('rca'), !plate, 'rca'));
+    items.push(linkRow('Classe ambientale ufficiale', 'Confrontala con "' + (v.euroClass || '?') + '" dell\'annuncio. Esito salvato in automatico.', 'Verifica', openSvc('classe'), !plate, 'classe'));
     if (recallPage) {
-      items.push(linkRow('Richiami ' + v.make + ' (sito ufficiale)', vin ? 'Copia il VIN e apre la verifica del costruttore.' : 'Serve il VIN.', 'Apri', () => copyAndOpen(vin, recallPage, 'Il VIN'), false));
+      items.push(linkRow('Richiami ' + v.make + ' (sito ufficiale)', vin ? 'Copia il VIN e apre la verifica del costruttore. Poi segna l\'esito con ✓ o ✗.' : 'Serve il VIN.', 'Apri', () => copyAndOpen(vin, recallPage, 'Il VIN'), false, 'richiami'));
     }
-    items.push(linkRow('Richiami UNRAE', 'Ricerca per telaio, varie marche.', 'Apri', () => copyAndOpen(vin, S.unrae.url, 'Il VIN')));
+    items.push(linkRow('Richiami UNRAE', 'Ricerca per telaio, varie marche.', 'Apri', () => copyAndOpen(vin, S.unrae.url, 'Il VIN'), false, recallPage ? null : 'richiami'));
     items.push(linkRow('Richiami per modello (KBA, Germania)', 'Cerca "' + [v.make, v.modelGroup || v.model].filter(Boolean).join(' ') + '".', 'Apri', () => copyAndOpen([v.make, v.modelGroup || v.model].filter(Boolean).join(' '), S.kba.url, 'Il modello')));
     items.push(linkRow('Allerte UE (Safety Gate)', 'Categoria "Motor vehicles", marca ' + (v.make || '?') + '.', 'Apri', () => copyAndOpen([v.make, v.modelGroup || v.model].filter(Boolean).join(' '), S.safetyGate.url, 'Il modello')));
     items.push(linkRow('Decodifica VIN (NHTSA, USA)', vin ? 'Automatica: confronta marca/modello del telaio con l\'annuncio.' : 'Serve il VIN.', state.nhtsa && state.nhtsa.vin === vin ? 'Rifai' : 'Decodifica', () => decodeVin(vin, true), !vin));
@@ -405,6 +464,23 @@
   }
 
   let fab, panel;
+  let warmedUp = false;
+  let lastSummary = '';
+
+  // Riepilogo per il popup dell'estensione (icona nella barra di Chrome).
+  function saveSummary(v, checks) {
+    const summary = {
+      id: v.id, title: v.title, url: location.href, plate: currentPlate(v) || null,
+      lights: Core.categoryLights(checks),
+      checks: checks.filter((c) => c.status !== 'info').map((c) => ({ category: c.category, status: c.status, title: c.title })),
+      esiti: state.esiti,
+    };
+    const json = JSON.stringify(summary);
+    if (json === lastSummary) return;
+    lastSummary = json;
+    summary.ts = Date.now();
+    chrome.storage.local.set({ [storageKeys(v.id).summary]: summary });
+  }
 
   function render() {
     shadow.querySelectorAll('.fab, .panel').forEach((n) => n.remove());
@@ -415,7 +491,9 @@
       el('span', { class: 'dot', style: 'background:' + worst }), 'Scarner',
     ]);
     shadow.appendChild(fab);
+    saveSummary(v, checks);
     if (!state.open) return;
+    if (!warmedUp && v.images && v.images.length) { warmedUp = true; send({ type: 'ocrWarmup' }); }
     panel = el('div', { class: 'panel' }, [
       el('header', {}, [
         el('h1', {}, ['Scarner', el('small', { text: v.title || '' })]),
@@ -467,6 +545,14 @@
     const change = changes[k.revisioni] || byPlate;
     if (change && change.newValue) {
       state.revisioni = change.newValue;
+      state.open = true;
+      render();
+    }
+    const esitiChange = changes[k.esiti] || (plate && changes['esiti-plate:' + plate]);
+    if (esitiChange && esitiChange.newValue) {
+      for (const [svc, e] of Object.entries(esitiChange.newValue)) {
+        if (!state.esiti[svc] || (e.ts || 0) >= (state.esiti[svc].ts || 0)) state.esiti[svc] = e;
+      }
       state.open = true;
       render();
     }

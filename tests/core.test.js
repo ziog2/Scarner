@@ -189,3 +189,18 @@ test('rilevamento riquadro targa su immagine sintetica', () => {
   assert.ok(r.length >= 1);
   assert.ok(Math.abs(r[0].x - 110) <= 2 && Math.abs(r[0].y - 150) <= 2, JSON.stringify(r[0]));
 });
+
+test('esiti: furto, RCA, classe ambientale', () => {
+  assert.equal(Core.classifyRubati('Il veicolo targato FK123AB non risulta rubato o smarrito').status, 'ok');
+  assert.equal(Core.classifyRubati('Nessun risultato trovato').status, 'ok');
+  assert.equal(Core.classifyRubati('Veicolo RUBATO - denuncia del 12/01/2024').status, 'alert');
+  assert.equal(Core.classifyRubati('Errore captcha'), null);
+  assert.equal(Core.classifyRca('Il veicolo risulta coperto da assicurazione. Compagnia: X. Data scadenza: 01/03/2027').status, 'ok');
+  assert.equal(Core.classifyRca('Il veicolo non risulta coperto da assicurazione').status, 'warn');
+  assert.equal(Core.extractEuroClass('Classe ambientale: EURO 6 D-TEMP'), 'Euro 6 D-TEMP');
+  const v = { euroClass: 'Euro 6' };
+  const checks = Core.esitiToChecks(v, { rubati: { status: 'ok', ts: 1 }, classe: { euro: 'Euro 4', ts: 1 } });
+  assert.equal(checks.find((c) => /rubata/.test(c.title)).status, 'ok');
+  assert.equal(checks.find((c) => /Classe/.test(c.title)).status, 'warn');
+  assert.equal(Core.categoryLights(checks).documenti, 'yellow');
+});

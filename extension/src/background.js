@@ -10,6 +10,8 @@ const PENDING_TTL_MS = 15 * 60 * 1000;
 const SERVICE_URLS = {
   revisioni: 'https://www.ilportaledellautomobilista.it/interrogazionistoricorevisioni/spa/',
   rubati: 'https://crimnet.dcpc.interno.gov.it/crimnet/ricerca-targhe-telai-rubati-smarriti',
+  rca: 'https://www.ilportaledellautomobilista.it/web/portale-automobilista/ext/verifica-copertura-rc',
+  classe: 'https://www.ilportaledellautomobilista.it/web/portale-automobilista/ext/verifica-classe-ambientale-veicolo',
 };
 
 async function decodeVin(vin) {
@@ -59,6 +61,25 @@ async function saveRevisioni(msg) {
   return { saved: true, listingId: listingId || null };
 }
 
+/**
+ * Salva l'esito di una verifica (furto, RCA, classe ambientale, richiami).
+ * Arriva dalle pagine dei servizi (lettura automatica) o dal pannello (segnato a mano).
+ */
+async function saveEsito(msg) {
+  const pending = msg.listingId ? null : await takePending(msg.service);
+  const listingId = msg.listingId || (pending && pending.listingId) || null;
+  const plate = msg.plate || (pending && pending.plate) || null;
+  const esito = Object.assign({ ts: Date.now(), source: msg.source || 'servizio' }, msg.esito);
+  const keys = [];
+  if (listingId) keys.push('esiti:' + listingId);
+  if (plate) keys.push('esiti-plate:' + plate);
+  const cur = await chrome.storage.local.get(keys);
+  const toSave = {};
+  for (const k of keys) toSave[k] = Object.assign({}, cur[k], { [msg.service]: esito });
+  await chrome.storage.local.set(toSave);
+  return { saved: keys.length > 0, listingId };
+}
+
 // ---------------------------------------------------------------------------
 // OCR targa: Tesseract.js gira in un documento offscreen (serve per i Web Worker).
 // ---------------------------------------------------------------------------
@@ -100,6 +121,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     getPending: () => takePending(msg.service),
     saveRevisioni: () => saveRevisioni(msg),
     ocrPlates: () => ocrPlates(msg, sender),
+    ocrWarmup: () => ensureOffscreen().then(() => chrome.runtime.sendMessage({ target: 'offscreen', type: 'warmup' })),
+    saveEsito: () => saveEsito(msg),
   };
   const h = handlers[msg && msg.type];
   if (!h) return false;

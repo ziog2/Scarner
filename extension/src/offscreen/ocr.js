@@ -6,26 +6,30 @@
 
 const Core = globalThis.ScarnerCore;
 const MAX_IMAGES = 10;
-let workerPromise = null;
+const POOL_SIZE = Math.min(2, Math.max(1, (navigator.hardwareConcurrency || 2) - 1));
+let poolPromise = null;
 
-function getWorker() {
-  if (!workerPromise) {
-    workerPromise = (async () => {
-      const w = await Tesseract.createWorker('eng', 1 /* OEM LSTM */, {
-        workerPath: chrome.runtime.getURL('vendor/tesseract/worker.min.js'),
-        corePath: chrome.runtime.getURL('vendor/tesseract/tesseract-core-simd-lstm.wasm.js'),
-        langPath: chrome.runtime.getURL('vendor/tesseract/lang'),
-        workerBlobURL: false,
-        cacheMethod: 'none',
-        gzip: true,
-      });
-      await w.setParameters({
-        tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ',
-      });
-      return w;
-    })().catch((e) => { workerPromise = null; throw e; });
+function createOne() {
+  return Tesseract.createWorker('eng', 1 /* OEM LSTM */, {
+    workerPath: chrome.runtime.getURL('vendor/tesseract/worker.min.js'),
+    corePath: chrome.runtime.getURL('vendor/tesseract/tesseract-core-simd-lstm.wasm.js'),
+    langPath: chrome.runtime.getURL('vendor/tesseract/lang'),
+    workerBlobURL: false,
+    cacheMethod: 'none',
+    gzip: true,
+  }).then(async (w) => {
+    await w.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ' });
+    return w;
+  });
+}
+
+// Più worker in parallelo: le foto vengono analizzate due alla volta.
+function getPool() {
+  if (!poolPromise) {
+    poolPromise = Promise.all(Array.from({ length: POOL_SIZE }, createOne))
+      .catch((e) => { poolPromise = null; throw e; });
   }
-  return workerPromise;
+  return poolPromise;
 }
 
 async function loadBitmap(url) {
@@ -77,43 +81,67 @@ async function ocr(worker, blob, psm) {
   return data.text || '';
 }
 
+async function analyzeImage(worker, url, texts) {
+  const cands = [];
+  const bmp = await loadBitmap(url);
+  try {
+    const regions = detectRegions(bmp);
+    // 1) zone che sembrano targhe, lette come singola riga di testo
+    for (const r of regions) {
+      const blob = await cropToBlob(bmp, r.x - r.w * 0.06, r.y - r.h * 0.15, r.w * 1.12, r.h * 1.3, 110);
+      const t = await ocr(worker, blob, '7');
+      texts.push(t);
+      cands.push(...Core.plateCandidatesFromOcr(t));
+      if (cands.some((c) => c.fixes === 0)) break; // targa pulita trovata: inutile leggere le altre zone
+    }
+    // 2) ripiego (più lento): fascia centrale-bassa, solo se non c'è nessun riquadro da targa
+    if (!regions.length) {
+      const blob = await cropToBlob(bmp, bmp.width * 0.15, bmp.height * 0.4, bmp.width * 0.7, bmp.height * 0.55, 0);
+      const t = await ocr(worker, blob, '6');
+      texts.push(t);
+      cands.push(...Core.plateCandidatesFromOcr(t));
+    }
+  } finally {
+    bmp.close();
+  }
+  return cands;
+}
+
 async function ocrPlates(images, tabId) {
   const list = (images || []).slice(0, MAX_IMAGES);
-  const worker = await getWorker();
-  const perImage = [];
+  const pool = await getPool();
+  const perImage = new Array(list.length).fill(null).map(() => []);
   const errors = [];
   const texts = [];
-  for (let i = 0; i < list.length; i++) {
-    chrome.runtime.sendMessage({ type: 'ocrProgress', tabId, done: i, total: list.length });
-    const cands = [];
-    try {
-      const bmp = await loadBitmap(list[i]);
-      // 1) zone che sembrano targhe, lette come singola riga di testo
-      for (const r of detectRegions(bmp)) {
-        const blob = await cropToBlob(bmp, r.x - r.w * 0.06, r.y - r.h * 0.15, r.w * 1.12, r.h * 1.3, 110);
-        const t = await ocr(worker, blob, '7');
-        texts.push(t);
-        cands.push(...Core.plateCandidatesFromOcr(t));
+  let next = 0;
+  let done = 0;
+  let stop = false;
+  const progress = () => chrome.runtime.sendMessage({ type: 'ocrProgress', tabId, done, total: list.length });
+  progress();
+
+  // Ogni worker prende la prossima foto libera. Ci fermiamo appena una targa
+  // è stata letta senza correzioni in due foto diverse.
+  await Promise.all(pool.map(async (worker) => {
+    while (!stop && next < list.length) {
+      const i = next++;
+      try {
+        perImage[i] = await analyzeImage(worker, list[i], texts);
+      } catch (e) {
+        errors.push({ image: i, error: String(e && e.message || e) });
       }
-      // 2) ripiego: fascia centrale-bassa della foto, dove di solito sta la targa
-      if (!cands.length) {
-        const blob = await cropToBlob(bmp, bmp.width * 0.15, bmp.height * 0.4, bmp.width * 0.7, bmp.height * 0.55, 0);
-        const t = await ocr(worker, blob, '6');
-        texts.push(t);
-        cands.push(...Core.plateCandidatesFromOcr(t));
-      }
-      bmp.close();
-    } catch (e) {
-      errors.push({ image: i, error: String(e && e.message || e) });
+      done++;
+      progress();
+      const best = Core.rankPlateCandidates(perImage)[0];
+      if (best && best.images.length >= 2 && best.bestFixes === 0) stop = true;
     }
-    perImage.push(cands);
-  }
-  chrome.runtime.sendMessage({ type: 'ocrProgress', tabId, done: list.length, total: list.length });
-  return { candidates: Core.rankPlateCandidates(perImage), analyzed: list.length, errors, texts };
+  }));
+  return { candidates: Core.rankPlateCandidates(perImage), analyzed: done, errors, texts, stoppedEarly: stop };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || msg.target !== 'offscreen' || msg.type !== 'ocrPlates') return false;
+  if (!msg || msg.target !== 'offscreen') return false;
+  if (msg.type === 'warmup') { getPool().then(() => sendResponse({ ok: true }), (e) => sendResponse({ ok: false, error: String(e) })); return true; }
+  if (msg.type !== 'ocrPlates') return false;
   ocrPlates(msg.images, msg.tabId).then(
     (data) => sendResponse({ ok: true, data }),
     (err) => sendResponse({ ok: false, error: String(err && err.message || err) })
