@@ -59,7 +59,7 @@ const rcaPage = (step) => step === '3'
 
   // OCR
   const t0 = Date.now();
-  await page.locator('#scarner-root button', { hasText: 'Cerca la targa nelle foto' }).click();
+  // la ricerca nelle foto parte da sola all'apertura del pannello (nessuna targa nell'annuncio)
   await page.locator('#scarner-root .cands, #scarner-root .note:has-text("Nessuna targa"), #scarner-root .note:has-text("Errore OCR")').first().waitFor({ timeout: 120000 });
   console.log('OCR in', Date.now() - t0, 'ms:', await page.locator('#scarner-root section').nth(0).evaluate(() => document.querySelector('#scarner-root').shadowRoot.querySelector('.cands')?.innerText || document.querySelector('#scarner-root').shadowRoot.innerHTML.match(/Errore OCR[^<]*|Nessuna targa[^<]*/)?.[0]));
   const use = page.locator('#scarner-root .cands button', { hasText: 'Usa' }).first();

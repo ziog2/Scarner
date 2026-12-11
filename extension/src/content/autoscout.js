@@ -56,12 +56,13 @@
   }
 
   function storageKeys(id) {
-    return { user: 'user:' + id, revisioni: 'revisioni:' + id, nhtsa: 'nhtsa:' + id, esiti: 'esiti:' + id, summary: 'summary:' + id };
+    return { user: 'user:' + id, revisioni: 'revisioni:' + id, nhtsa: 'nhtsa:' + id, esiti: 'esiti:' + id, summary: 'summary:' + id, ocr: 'ocr:' + id };
   }
 
   async function loadStored(id) {
     const k = storageKeys(id);
-    const data = await chrome.storage.local.get([k.user, k.revisioni, k.nhtsa, k.esiti]);
+    const data = await chrome.storage.local.get([k.user, k.revisioni, k.nhtsa, k.esiti, k.ocr]);
+    state.ocr = { running: false, done: 0, total: 0, candidates: data[k.ocr] ? data[k.ocr].candidates : null, error: null, started: !!data[k.ocr] };
     state.user = data[k.user] || { plate: '', vin: '' };
     state.revisioni = data[k.revisioni] || null;
     state.nhtsa = data[k.nhtsa] || null;
@@ -116,13 +117,13 @@
 
   function effectiveVehicle() {
     const v = Object.assign({}, state.vehicle);
-    if (state.user.plate) { v.plate = Core.normalizePlate(state.user.plate); v.plateSource = 'utente'; }
+    if (state.user.plate) { v.plate = Core.normalizePlate(state.user.plate); v.plateSource = state.user.plateSource || 'utente'; }
     if (state.user.vin) v.vin = state.user.vin.toUpperCase().replace(/\s/g, '');
     return v;
   }
 
   function currentPlate(v) {
-    return v.plate || (v.plateFromText.length === 1 ? v.plateFromText[0] : '');
+    return v.plate || Core.plateFromListingText(v) || '';
   }
 
   function currentVin(v) {
@@ -293,7 +294,8 @@
     const save = el('button', {
       class: 'act', text: 'Salva',
       onclick: async () => {
-        state.user = { plate: Core.normalizePlate(plateIn.value), vin: vinIn.value.toUpperCase().replace(/[^A-Z0-9]/g, '') };
+        const newPlate = Core.normalizePlate(plateIn.value);
+        state.user = { plate: newPlate, plateSource: newPlate && newPlate === state.user.plate ? state.user.plateSource : 'utente', vin: vinIn.value.toUpperCase().replace(/[^A-Z0-9]/g, '') };
         await chrome.storage.local.set({ [storageKeys(state.vehicle.id).user]: state.user });
         if (state.user.vin && state.user.vin.length === 17) await decodeVin(state.user.vin, true);
         await loadRevisioniByPlate();
@@ -306,8 +308,28 @@
       el('div', { class: 'row' }, [plateIn]),
       el('div', { class: 'row' }, [vinIn, save]),
       el('div', { class: 'note', text: 'Se non sono nell\'annuncio chiedile al venditore. Restano salvate solo nel tuo browser.' }),
+      renderTextPlates(v),
       renderOcr(v),
     ]);
+  }
+
+  async function usePlate(plate, source) {
+    state.user = Object.assign({}, state.user, { plate, plateSource: source || 'utente' });
+    await chrome.storage.local.set({ [storageKeys(state.vehicle.id).user]: state.user });
+    await loadRevisioniByPlate();
+    await loadEsitiByPlate();
+    render();
+  }
+
+  // Targhe trovate nel testo ma non accanto alla parola "targa": solo suggerite.
+  function renderTextPlates(v) {
+    const used = currentPlate(v);
+    const list = (v.plateFromText || []).filter((p) => p !== used);
+    if (!list.length) return null;
+    return el('div', { class: 'cands' }, list.slice(0, 3).map((p) => el('div', { class: 'link' }, [
+      el('div', {}, [p, el('small', { text: 'trovata nel testo dell\'annuncio, da confermare' })]),
+      el('button', { class: 'act', text: 'Usa', onclick: () => usePlate(p) }),
+    ])));
   }
 
   function renderOcr(v) {
@@ -319,7 +341,7 @@
       el('button', {
         class: 'act sec', disabled: o.running,
         text: o.running ? 'Analisi foto ' + o.done + '/' + o.total + '…' : 'Cerca la targa nelle foto (' + n + ')',
-        onclick: runOcr,
+        onclick: () => runOcr(false),
       }),
     ]));
     if (o.error) box.appendChild(el('div', { class: 'note', text: 'Errore OCR: ' + o.error }));
@@ -334,13 +356,7 @@
           })]),
           el('button', {
             class: 'act', text: 'Usa',
-            onclick: async () => {
-              state.user = Object.assign({}, state.user, { plate: c.plate });
-              await chrome.storage.local.set({ [storageKeys(state.vehicle.id).user]: state.user });
-              await loadRevisioniByPlate();
-              await loadEsitiByPlate();
-              render();
-            },
+            onclick: () => usePlate(c.plate),
           }),
         ]))));
         box.appendChild(el('div', { class: 'note', text: 'Lettura automatica (OCR) eseguita nel tuo browser: può sbagliare, confrontala sempre con la foto.' }));
@@ -349,14 +365,25 @@
     return box;
   }
 
-  async function runOcr() {
+  async function runOcr(auto) {
     const v = state.vehicle;
-    state.ocr = { running: true, done: 0, total: Math.min(v.images.length, 10), candidates: null, error: null };
+    state.ocr = { running: true, done: 0, total: Math.min(v.images.length, 10), candidates: null, error: null, started: true };
     render();
     const r = await send({ type: 'ocrPlates', images: v.images });
     state.ocr = Object.assign(state.ocr, { running: false });
     if (r.ok && r.data.analyzed && r.data.errors.length === r.data.analyzed) state.ocr.error = 'impossibile scaricare le foto (' + r.data.errors[0].error + ')';
-    else if (r.ok) { state.ocr.candidates = r.data.candidates; console.debug('[Scarner] testo OCR', r.data.texts); }
+    else if (r.ok) {
+      state.ocr.candidates = r.data.candidates;
+      console.debug('[Scarner] testo OCR', r.data.texts);
+      await chrome.storage.local.set({ [storageKeys(v.id).ocr]: { candidates: r.data.candidates, ts: Date.now() } });
+      // Lettura sicura (stessa targa, senza correzioni, in almeno 2 foto): la usiamo subito.
+      const best = r.data.candidates[0];
+      if (auto && best && !currentPlate(effectiveVehicle()) && best.images.length >= 2 && best.bestFixes === 0) {
+        await usePlate(best.plate, 'foto');
+        toast('Targa ' + best.plate + ' letta dalle foto: controllala sulle immagini.');
+        return;
+      }
+    }
     else state.ocr.error = r.error || 'sconosciuto';
     render();
   }
@@ -493,10 +520,14 @@
     shadow.appendChild(fab);
     saveSummary(v, checks);
     if (!state.open) return;
-    if (!warmedUp && v.images && v.images.length) { warmedUp = true; send({ type: 'ocrWarmup' }); }
+    if (v.images && v.images.length && !currentPlate(v) && !state.ocr.started && !state.ocr.running) {
+      // Nessuna targa: la cerchiamo subito nelle foto, senza aspettare il clic.
+      state.ocr.started = true;
+      setTimeout(() => runOcr(true), 0);
+    } else if (!warmedUp && v.images && v.images.length) { warmedUp = true; send({ type: 'ocrWarmup' }); }
     panel = el('div', { class: 'panel' }, [
       el('header', {}, [
-        el('h1', {}, ['Scarner', el('small', { text: v.title || '' })]),
+        el('h1', {}, ['Scarner ', el('span', { text: 'v' + chrome.runtime.getManifest().version, style: 'font-weight:400;opacity:.7;font-size:12px' }), el('small', { text: v.title || '' })]),
         el('button', { text: '×', title: 'Chiudi', onclick: () => { state.open = false; render(); } }),
       ]),
       el('section', {}, [renderSummary(checks)]),

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Scarner – verifica auto usate",
   "short_name": "Scarner",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Analizza gli annunci AutoScout24 e verifica gratis km, richiami, furto e incongruenze usando fonti pubbliche.",
   "icons": {
     "16": "icons/icon16.png",

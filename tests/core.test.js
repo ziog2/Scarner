@@ -204,3 +204,22 @@ test('esiti: furto, RCA, classe ambientale', () => {
   assert.equal(checks.find((c) => /Classe/.test(c.title)).status, 'warn');
   assert.equal(Core.categoryLights(checks).documenti, 'yellow');
 });
+
+test('targa dal testo: niente falsi positivi tipo "da 100 mm"', () => {
+  assert.deepEqual(Core.findItalianPlates('Possibilità di scarico Z1 aperto da 100 mm acciaio'), []);
+  assert.deepEqual(Core.findItalianPlates('SCARICO DA 100 MM, CERCHI 19'), []);
+  assert.deepEqual(Core.findItalianPlates('MOTORE AB 150 CV'), []);
+  const d = Core.findItalianPlatesDetailed('Auto targata FE830KF, tagliandi. Altro: GA123BC');
+  assert.deepEqual(d, [{ plate: 'FE830KF', nearTarga: true }, { plate: 'GA123BC', nearTarga: false }]);
+  const v = Core.extractFromNextData(fixture);
+  v.plateFromText = ['GA123BC']; v.plateFromTextSure = [];
+  assert.equal(Core.plateFromListingText(v), null);
+  assert.ok(Core.analyzeIdentity(v, NOW).some((c) => /Targa non presente/.test(c.title)));
+});
+
+test('OCR reale (Nissan 370Z): la banda blu letta come I/J viene scartata', () => {
+  const ranked = Core.rankPlateCandidates([Core.plateCandidatesFromOcr('IFE830KF'), [], Core.plateCandidatesFromOcr('JFE830KF')]);
+  assert.equal(ranked[0].plate, 'FE830KF');
+  assert.equal(ranked[0].images.length, 2);
+  assert.equal(ranked[0].bestFixes, 0);
+});

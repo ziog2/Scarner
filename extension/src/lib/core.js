@@ -165,13 +165,32 @@
     return /^[A-HJ-NPR-Z]{2}\d{3}[A-HJ-NPR-Z]{2}$/.test(normalizePlate(p));
   }
 
-  function findItalianPlates(text) {
+  const UNIT_SUFFIX = /^(MM|CM|KM|KG|KW|CV|HP|NM|MT|LT|GR)$/;
+  const IT_PLATE_CASE_RE = /(^|[^A-Za-z0-9])([A-HJ-NPR-Z]{2})( ?)(\d{3})( ?)([A-HJ-NPR-Z]{2})(?![A-Za-z0-9])/g;
+
+  /**
+   * Targhe italiane scritte nel testo. Solo in MAIUSCOLO (evita "da 100 mm") e senza
+   * unità di misura staccate in fondo ("DA 100 MM", "AB 150 CV").
+   * Ogni risultato dice se la targa è vicina alla parola "targa" (affidabile) o no.
+   */
+  function findItalianPlatesDetailed(text) {
+    const s = String(text || '');
     const out = [];
-    for (const m of String(text || '').toUpperCase().matchAll(IT_PLATE_RE)) {
-      const p = m[1] + m[2] + m[3];
-      if (!out.includes(p)) out.push(p);
+    for (const m of s.matchAll(IT_PLATE_CASE_RE)) {
+      if (m[5] && UNIT_SUFFIX.test(m[6])) continue;
+      if (m[3] && m[5] && /^(DA|AL|DI|IN|SU|CON|PER|ED)$/.test(m[2])) continue;
+      const plate = m[2] + m[4] + m[6];
+      const before = s.slice(Math.max(0, m.index - 25), m.index + m[1].length);
+      const nearTarga = /targ(a|ata)\b[^.\n]{0,15}$/i.test(before);
+      const prev = out.find((o) => o.plate === plate);
+      if (prev) { prev.nearTarga = prev.nearTarga || nearTarga; continue; }
+      out.push({ plate, nearTarga });
     }
     return out;
+  }
+
+  function findItalianPlates(text) {
+    return findItalianPlatesDetailed(text).map((p) => p.plate);
   }
 
   /** Stima grossolana dell'anno di immatricolazione in Italia dalla targa. */
@@ -314,6 +333,7 @@
       damageConditions: v.damageConditions || damage.damageConditions || [],
       plate: plateField,
       plateFromText: findItalianPlates(text),
+      plateFromTextSure: findItalianPlatesDetailed(text).filter((p) => p.nearTarga).map((p) => p.plate),
       vin: vinField,
       vinFromText: findVins(text),
       price: toInt(get(ld, 'prices.public.priceRaw')),
@@ -551,14 +571,20 @@
     return out;
   }
 
+  /** Targa dal testo solo se è una sola e scritta accanto a "targa". */
+  function plateFromListingText(v) {
+    const sure = v.plateFromTextSure || [];
+    return sure.length === 1 ? sure[0] : null;
+  }
+
   function analyzeIdentity(v, now) {
     const out = [];
     const reg = parseDate(v.firstRegistration);
-    const plate = v.plate || (v.plateFromText.length === 1 ? v.plateFromText[0] : null);
+    const plate = v.plate || plateFromListingText(v);
     const vin = v.vin || (v.vinFromText.length === 1 ? v.vinFromText[0] : null);
 
     if (plate) {
-      out.push(check('identita', 'ok', 'Targa trovata: ' + plate, v.plateSource === 'utente' ? 'Inserita da te.' : v.plate ? 'Indicata nell\'annuncio.' : 'Trovata nel testo dell\'annuncio: verificala sulle foto.'));
+      out.push(check('identita', 'ok', 'Targa trovata: ' + plate, v.plateSource === 'foto' ? 'Letta automaticamente dalle foto: confrontala con le immagini prima di usarla.' : v.plateSource === 'utente' ? 'Inserita da te.' : v.plate ? 'Indicata nell\'annuncio.' : 'Trovata nel testo dell\'annuncio: verificala sulle foto.'));
       const est = estimatePlateYear(plate);
       if (est && reg) {
         const diff = est - reg.getUTCFullYear();
@@ -603,8 +629,10 @@
         'Serve per i richiami ufficiali del costruttore. Chiedilo al venditore: è nel campo E del libretto.'));
     }
 
-    if (v.plateFromText.length > 1) {
-      out.push(check('identita', 'info', 'Più targhe nel testo', v.plateFromText.join(', ')));
+    const unsure = (v.plateFromText || []).filter((p) => p !== plate);
+    if (unsure.length) {
+      out.push(check('identita', 'info', 'Possibile targa nel testo: ' + unsure.join(', '),
+        'Non è scritta accanto alla parola "targa", quindi non la uso da sola: se è giusta premi "Usa" qui sotto.'));
     }
     if (v.originalMarket && !/italia|italy/i.test(v.originalMarket) && v.country === 'IT') {
       out.push(check('identita', 'info', 'Auto di importazione', 'Mercato di origine: ' + v.originalMarket + '. Lo storico revisioni italiano coprirà solo il periodo in Italia.'));
@@ -763,7 +791,7 @@
   const api = {
     get, toInt, parseDate, fmtKm, fmtDate, normalizeMake,
     analyzeVin, findVins, vinCheckDigitOk,
-    normalizePlate, isItalianPlate, findItalianPlates, estimatePlateYear,
+    normalizePlate, isItalianPlate, findItalianPlates, findItalianPlatesDetailed, plateFromListingText, estimatePlateYear,
     extractFromNextData, findDamageKeywords, findKmInText, findYearsInText,
     parseRevisioniRows, parseRevisioniText,
     analyze, analyzeMileage, analyzeRevisioni, analyzeDamage, analyzeIdentity, analyzeListing,
