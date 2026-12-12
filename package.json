@@ -1,0 +1,11 @@
+{
+  "name": "scarner",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Estensione Chrome per verificare gratis gli annunci di auto usate",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "test:e2e": "node tests/e2e/extension.e2e.js"
+  },
+  "license": "MIT"
+}
